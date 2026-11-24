@@ -1,0 +1,21 @@
+{
+  "id": "agent2api-wasm-codearts-custom",
+  "name": "CodeArts · zp",
+  "description": "基于 Agent2Providers 官方开源源码自研的 CodeArts 提供商包：完整对话与会话心跳、宿主槽式换证与官方网页登录、账号隔离模型目录、余额与每日福利/新手礼，并补齐 WorkBuddy 式积分到期倒计时显示。",
+  "version": "0.1.0-beta.3",
+  "protocol": 1,
+  "license": "AGPL-3.0-only",
+  "providers": [
+    {
+      "id": "codearts",
+      "label": "CodeArts",
+      "order": 28,
+      "default_enabled": false
+    }
+  ],
+  "entry": {
+    "wasm32-unknown-unknown": "codearts-custom.wasm"
+  },
+  "icons": "assets",
+  "homepage": "https://github.com/ProvidersPlugin/Agent2Providers"
+}

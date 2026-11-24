@@ -1,0 +1,30 @@
+{
+  "sources": [
+    {
+      "name": "Agent2Providers (upstream native providers, codearts)",
+      "url": "https://github.com/ProvidersPlugin/Agent2Providers",
+      "license": "AGPL-3.0-only",
+      "used": "codearts provider 模块（signer/balance/welfare/models/chat/oauth/credentials 等）移植到 agent2api-wasm-sdk 面"
+    },
+    {
+      "name": "agent2api-wasm-sdk (vendored)",
+      "license": "AGPL-3.0-only",
+      "used": "从 plugins/agent2api-plugin-autoclaw-cn/sdk 原样引用的通用 wasm SDK（与宿主插件生态同源）"
+    },
+    {
+      "name": "agent2api-wasm-codearts 官方包（参考）",
+      "license": "AGPL-3.0-only",
+      "used": "wasm.json 能力面与 origins 参照；assets/*.png 图标取自该包"
+    }
+  ],
+  "icons": [
+    {
+      "file": "assets/codearts.png",
+      "origin": "official agent2api-wasm-codearts pack assets"
+    },
+    {
+      "file": "assets/logo.png",
+      "origin": "official agent2api-wasm-codearts pack assets"
+    }
+  ]
+}

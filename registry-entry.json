@@ -1,0 +1,11 @@
+{
+  "package": "agent2api-wasm-codearts-custom",
+  "name": "CodeArts · zp",
+  "providers": [
+    "codearts"
+  ],
+  "summary": {
+    "en": "Self-hosted CodeArts WASM provider derived from the official open-source sources; declares credential.codearts-refresh.v1 so host-side slot refresh finally works, and adds WorkBuddy-style 7-day credit expiry badges.",
+    "zh": "基于官方开源源码的自研 CodeArts 提供商包：声明 credential.codearts-refresh.v1 打通宿主槽式换证，并补齐 WorkBuddy 式 7 天积分到期倒计时。"
+  }
+}
