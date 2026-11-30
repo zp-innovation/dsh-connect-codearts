@@ -297,7 +297,10 @@ function AccountPanel(props) {
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "dsm-codearts-section", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-section-head", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h4", { className: "dsm-codearts-section-title", children: "\u672C\u673A CodeArts \u5BA2\u6237\u7AEF\u51ED\u636E" }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h4", { className: "dsm-codearts-section-title", children: "\u672C\u673A CodeArts \u5BA2\u6237\u7AEF\u51ED\u636E" }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsm-codearts-sub", children: "\u626B\u63CF\u4F4D\u7F6E\uFF1ACodeArts \u684C\u9762\u7AEF (%APPDATA%/codearts/secretStorage) \u4E0E ~/.dsh/.codearts-auth.json" })
+        ] }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
           "button",
           {
@@ -323,6 +326,7 @@ function AccountPanel(props) {
               ")"
             ] }),
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: cand.expired ? "dsm-codearts-badge dsm-codearts-badge-amber" : "dsm-codearts-badge dsm-codearts-badge-green", children: cand.expired ? "STS \u5DF2\u8FC7\u671F" : "\u6709\u6548" }),
+            cand.canRefresh ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsm-codearts-badge dsm-codearts-badge-blue", children: "PKCE" }) : null,
             cand.hasDpop ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsm-codearts-badge dsm-codearts-badge-blue", children: "DPoP" }) : null,
             cand.alreadyAdded ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsm-codearts-badge dsm-codearts-badge-gray", children: "\u5DF2\u5BFC\u5165" }) : null
           ] }),
@@ -349,7 +353,7 @@ function AccountPanel(props) {
             children: cand.alreadyAdded ? "\u91CD\u65B0\u540C\u6B65" : "\u4E00\u952E\u5BFC\u5165"
           }
         )
-      ] }, cand.key)) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsm-codearts-sub", children: "\u672A\u5728\u672C\u673A\u68C0\u6D4B\u5230 ~/.dsh/.codearts-auth.json \u51ED\u636E\u6587\u4EF6\u3002" })
+      ] }, cand.key)) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsm-codearts-sub", children: "\u672A\u5728\u672C\u673A\u68C0\u6D4B\u5230 CodeArts \u684C\u9762\u7AEF\u6216 ~/.dsh/.codearts-auth.json \u7684\u6709\u6548\u51ED\u636E\u6587\u4EF6\u3002" })
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "dsm-codearts-section", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h4", { className: "dsm-codearts-section-title", children: "\u624B\u52A8\u5BFC\u5165 / \u6DFB\u52A0\u8D26\u53F7\u51ED\u636E" }),

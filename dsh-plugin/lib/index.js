@@ -1004,13 +1004,14 @@ function signRequest(method, url, headers, body, credential, includeHost = false
 }
 
 // src/store.ts
-import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { createDecipheriv, createHash as createHash2, randomUUID } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 function safeErrorMessage(error) {
   const raw = error instanceof Error ? error.message : String(error ?? "unknown error");
-  return raw.replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, "[redacted-jwt]").replace(/(\b(?:token|access_token|refresh_token|accessToken|refreshToken|secretAccessKey|authorization)\s*[:=]\s*)["']?[^\s"',}]+["']?/gi, "$1[redacted]");
+  return raw.replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, "[redacted-jwt]").replace(/(\b(?:token|access_token|refresh_token|accessToken|refreshToken|secretAccessKey|secretKey|authorization)\s*[:=]\s*)["']?[^\s"',}]+["']?/gi, "$1[redacted]");
 }
 function dshRootDir() {
   return process.env.DSH_STATE_DIR || process.env.XDG_STATE_HOME || join(homedir(), ".dsh");
@@ -1051,7 +1052,7 @@ function identityOf(credential) {
   if (domain || user) {
     return "codearts-" + domain + "-" + user;
   }
-  return "codearts-ak-" + tokenTail(row.accessKeyId ?? row.access_key_id);
+  return "codearts-ak-" + tokenTail(row.accessKeyId ?? row.access_key_id ?? row.accessKey);
 }
 function sessionIdentityOf(credential) {
   const row = credential ?? {};
@@ -1060,7 +1061,7 @@ function sessionIdentityOf(credential) {
   if (domain || user) return domain + ":" + user;
   const name2 = String(row.userName ?? row.user_name ?? "").trim();
   if (name2) return name2;
-  return String(row.accessKeyId ?? row.access_key_id ?? "").trim();
+  return String(row.accessKeyId ?? row.access_key_id ?? row.accessKey ?? "").trim();
 }
 function displayNameOf(credential) {
   if (!credential) return "";
@@ -1090,8 +1091,8 @@ function redactCredential(credential) {
   };
 }
 var ALIASES = {
-  accessKeyId: ["access_key_id", "accesskeyid", "ak", "access key id", "access"],
-  secretAccessKey: ["secret_access_key", "secretaccesskey", "sk", "secret key", "secret"],
+  accessKeyId: ["access_key_id", "accesskeyid", "accesskey", "ak", "access key id", "access"],
+  secretAccessKey: ["secret_access_key", "secretaccesskey", "secretkey", "sk", "secret key", "secret"],
   securityToken: ["security_token", "securitytoken", "sts", "token"],
   refreshToken: ["refresh_token", "refreshtoken"],
   expiresAt: ["expires_at", "expiration", "expiresat"],
@@ -1145,6 +1146,12 @@ function normalizeCredential(input, meta = {}) {
       }
     }
   }
+  if (source && typeof source === "object" && source.session && typeof source.session === "object") {
+    source = {
+      ...source.session,
+      oauthContext: source.loginContext ?? source.oauthContext ?? source.oauth_context ?? null
+    };
+  }
   const rawOauth = source.oauthContext ?? source.oauth_context ?? null;
   const oauthContext = rawOauth && typeof rawOauth === "object" ? rawOauth : source.dpopPrivateKey || source.dpop_key_pair ? { dpopKeyPair: source.dpopPrivateKey ?? source.dpop_key_pair } : null;
   const credential = {
@@ -1166,7 +1173,7 @@ function normalizeCredential(input, meta = {}) {
     createdAt: Number(source.createdAt) || Date.now(),
     updatedAt: Date.now()
   };
-  credential.id = credential.id || identityOf(credential);
+  credential.id = identityOf(credential);
   for (const key of ["accessKeyId", "secretAccessKey", "securityToken"]) {
     if (credential[key].length > MAX_TOKEN_LENGTH) throw new Error("CodeArts \u51ED\u636E\u5B57\u6BB5\u8D85\u8FC7 " + MAX_TOKEN_LENGTH + " \u5B57\u7B26");
   }
@@ -1175,7 +1182,104 @@ function normalizeCredential(input, meta = {}) {
   }
   return credential;
 }
-function desktopAuthCandidatePaths() {
+var dpapiMasterKeyCache = /* @__PURE__ */ new Map();
+function windowsDpapiUnprotectBase64(blobB64) {
+  if (process.platform !== "win32" || !blobB64) return null;
+  if (!/^[A-Za-z0-9+/=]+$/.test(blobB64)) return null;
+  const ps = [
+    "Add-Type -AssemblyName System.Security;",
+    '$blob=[Convert]::FromBase64String("' + blobB64 + '");',
+    "$plain=[System.Security.Cryptography.ProtectedData]::Unprotect($blob,$null,[System.Security.Cryptography.DataProtectionScope]::CurrentUser);",
+    "[Convert]::ToBase64String($plain)"
+  ].join(" ");
+  const out = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", ps], {
+    encoding: "utf8",
+    windowsHide: true,
+    timeout: 8e3
+  }).trim();
+  return out ? Buffer.from(out, "base64") : null;
+}
+function getElectronMasterKey(userDataDir) {
+  const localStatePath = join(userDataDir, "Local State");
+  if (!existsSync(localStatePath)) return null;
+  const ls = readJson(localStatePath, null);
+  const encKeyB64 = ls?.os_crypt?.encrypted_key;
+  if (typeof encKeyB64 !== "string" || !encKeyB64) return null;
+  const cached = dpapiMasterKeyCache.get(localStatePath);
+  if (cached && cached.encKeyB64 === encKeyB64) return cached.key;
+  const raw = Buffer.from(encKeyB64, "base64");
+  if (raw.subarray(0, 5).toString("ascii") !== "DPAPI") return null;
+  const key = windowsDpapiUnprotectBase64(raw.subarray(5).toString("base64"));
+  if (key && key.length === 32) {
+    dpapiMasterKeyCache.set(localStatePath, { encKeyB64, key });
+    return key;
+  }
+  return null;
+}
+function decryptCodeArtsSecretFile(encPath, userDataDir) {
+  const b64 = readFileSync(encPath, "utf8").trim();
+  if (!b64) return null;
+  const buf = Buffer.from(b64, "base64");
+  if (buf.length < 20) return null;
+  const magic = buf.subarray(0, 3).toString("ascii");
+  if (magic === "v10" || magic === "v11") {
+    const masterKey = getElectronMasterKey(userDataDir);
+    if (!masterKey) return null;
+    const nonce = buf.subarray(3, 15);
+    const ct = buf.subarray(15, buf.length - 16);
+    const tag = buf.subarray(buf.length - 16);
+    const decipher = createDecipheriv("aes-256-gcm", masterKey, nonce);
+    decipher.setAuthTag(tag);
+    const plain = Buffer.concat([decipher.update(ct), decipher.final()]).toString("utf8");
+    return JSON.parse(plain);
+  }
+  const plainBuf = windowsDpapiUnprotectBase64(buf.toString("base64"));
+  return plainBuf ? JSON.parse(plainBuf.toString("utf8")) : null;
+}
+function codeArtsDesktopUserDataDirs() {
+  const dirs = [];
+  if (process.platform === "win32") {
+    const appData = process.env.APPDATA || join(homedir(), "AppData", "Roaming");
+    dirs.push(join(appData, "codearts"));
+  } else if (process.platform === "darwin") {
+    dirs.push(join(homedir(), "Library", "Application Support", "codearts"));
+  } else {
+    dirs.push(join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "codearts"));
+  }
+  return dirs.filter((d, i) => dirs.indexOf(d) === i);
+}
+function desktopEncCandidatePaths() {
+  const knownKeys = ["authSession:cn-north-4", "authSession:default"];
+  const preferredHashes = knownKeys.map((k) => createHash2("sha256").update(k).digest("hex") + ".enc");
+  const results = [];
+  for (const userDataDir of codeArtsDesktopUserDataDirs()) {
+    const secretDir = join(userDataDir, "secretStorage");
+    if (!existsSync(secretDir)) continue;
+    let names = [];
+    try {
+      names = readdirSync(secretDir).filter((n) => n.endsWith(".enc"));
+    } catch {
+      continue;
+    }
+    names.sort((a, b) => {
+      const ia = preferredHashes.indexOf(a);
+      const ib = preferredHashes.indexOf(b);
+      if (ia !== -1 || ib !== -1) return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib);
+      return a.localeCompare(b);
+    });
+    for (const file of names) {
+      const full = join(secretDir, file);
+      try {
+        if (statSync(full).size > 65536) continue;
+      } catch {
+        continue;
+      }
+      results.push({ file: full, userDataDir });
+    }
+  }
+  return results;
+}
+function desktopJsonCandidatePaths() {
   const list = [join(dshRootDir(), ".codearts-auth.json")];
   const homeAuth = join(homedir(), ".dsh", ".codearts-auth.json");
   if (!list.includes(homeAuth)) list.push(homeAuth);
@@ -1292,18 +1396,15 @@ var CodeArtsCredentialStore = class {
   }
   discoverDesktopCandidates() {
     const out = [];
-    for (const file of desktopAuthCandidatePaths()) {
-      if (!existsSync(file)) continue;
-      const raw = readJson(file, null);
-      if (!raw || typeof raw !== "object") continue;
-      if (!raw.accessKeyId || !raw.secretAccessKey) continue;
+    const pushCandidate = (raw, key, source) => {
+      if (!raw || typeof raw !== "object") return;
       try {
         const norm = normalizeCredential(raw, { source: "desktop" });
         const id = norm.id || identityOf(norm);
-        const alreadyAdded = this.accounts.some((a) => (a.id || identityOf(a)) === id || a.accessKeyId === norm.accessKeyId);
+        const alreadyAdded = this.accounts.some((a) => (a.id || identityOf(a)) === id && a.accessKeyId === norm.accessKeyId);
         out.push({
-          key: file,
-          source: "~/.dsh/.codearts-auth.json",
+          key,
+          source,
           label: displayNameOf(norm),
           accessKeyTail: tokenTail(norm.accessKeyId),
           expiresAt: norm.expiresAt || void 0,
@@ -1314,19 +1415,50 @@ var CodeArtsCredentialStore = class {
         });
       } catch {
       }
+    };
+    for (const item of desktopEncCandidatePaths()) {
+      try {
+        const raw = decryptCodeArtsSecretFile(item.file, item.userDataDir);
+        pushCandidate(raw, item.file, "CodeArts \u684C\u9762\u7AEF (secretStorage)");
+      } catch {
+      }
     }
+    for (const file of desktopJsonCandidatePaths()) {
+      if (!existsSync(file)) continue;
+      const raw = readJson(file, null);
+      pushCandidate(raw, file, "~/.dsh/.codearts-auth.json");
+    }
+    out.sort((a, b) => Number(a.expired) - Number(b.expired));
     return out;
   }
   importDesktopAuth(candidateKey) {
-    const paths = candidateKey ? [candidateKey] : desktopAuthCandidatePaths();
-    for (const file of paths) {
-      if (!existsSync(file)) continue;
-      const raw = readJson(file, null);
-      if (!raw || typeof raw !== "object") continue;
-      if (!raw.accessKeyId || !raw.secretAccessKey) continue;
+    if (candidateKey) {
+      if (!existsSync(candidateKey)) {
+        throw new Error("\u9009\u4E2D\u7684\u672C\u673A\u51ED\u636E\u6587\u4EF6\u4E0D\u5B58\u5728\uFF1A" + candidateKey);
+      }
+      if (candidateKey.endsWith(".enc")) {
+        const userDataDir = dirname(dirname(candidateKey));
+        const raw2 = decryptCodeArtsSecretFile(candidateKey, userDataDir);
+        if (!raw2) throw new Error("\u672A\u80FD\u89E3\u5BC6 CodeArts \u684C\u9762\u7AEF\u51ED\u636E\u6587\u4EF6");
+        return this.set(raw2, { source: "desktop" });
+      }
+      const raw = readJson(candidateKey, null);
+      if (!raw || typeof raw !== "object") throw new Error("\u672C\u673A JSON \u51ED\u636E\u6587\u4EF6\u683C\u5F0F\u65E0\u6548");
       return this.set(raw, { source: "desktop" });
     }
-    throw new Error("\u672C\u673A\u672A\u68C0\u6D4B\u5230\u53EF\u7528\u7684 ~/.dsh/.codearts-auth.json \u51ED\u636E");
+    for (const item of desktopEncCandidatePaths()) {
+      try {
+        const raw = decryptCodeArtsSecretFile(item.file, item.userDataDir);
+        if (raw) return this.set(raw, { source: "desktop" });
+      } catch {
+      }
+    }
+    for (const file of desktopJsonCandidatePaths()) {
+      if (!existsSync(file)) continue;
+      const raw = readJson(file, null);
+      if (raw && typeof raw === "object") return this.set(raw, { source: "desktop" });
+    }
+    throw new Error("\u672C\u673A\u672A\u68C0\u6D4B\u5230\u53EF\u7528\u7684 CodeArts \u5BA2\u6237\u7AEF\u51ED\u636E\uFF08\u5DF2\u626B\u63CF CodeArts \u684C\u9762\u7AEF secretStorage \u4E0E ~/.dsh/.codearts-auth.json\uFF09");
   }
   canRefresh(credential = this.get()) {
     return Boolean(credential?.refreshToken && credential?.oauthContext?.pkcePair?.codeVerifier);

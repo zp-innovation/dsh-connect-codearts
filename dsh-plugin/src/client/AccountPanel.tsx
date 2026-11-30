@@ -280,7 +280,10 @@ export function AccountPanel(props: {
 
       <section className="dsm-codearts-section">
         <div className="dsm-codearts-section-head">
-          <h4 className="dsm-codearts-section-title">本机 CodeArts 客户端凭据</h4>
+          <div>
+            <h4 className="dsm-codearts-section-title">本机 CodeArts 客户端凭据</h4>
+            <p className="dsm-codearts-sub">扫描位置：CodeArts 桌面端 (%APPDATA%/codearts/secretStorage) 与 ~/.dsh/.codearts-auth.json</p>
+          </div>
           <button
             type="button"
             className="dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm"
@@ -304,6 +307,7 @@ export function AccountPanel(props: {
                   <span className={cand.expired ? 'dsm-codearts-badge dsm-codearts-badge-amber' : 'dsm-codearts-badge dsm-codearts-badge-green'}>
                     {cand.expired ? 'STS 已过期' : '有效'}
                   </span>
+                  {cand.canRefresh ? <span className="dsm-codearts-badge dsm-codearts-badge-blue">PKCE</span> : null}
                   {cand.hasDpop ? <span className="dsm-codearts-badge dsm-codearts-badge-blue">DPoP</span> : null}
                   {cand.alreadyAdded ? <span className="dsm-codearts-badge dsm-codearts-badge-gray">已导入</span> : null}
                 </div>
@@ -329,7 +333,7 @@ export function AccountPanel(props: {
             </div>
           ))
         ) : (
-          <p className="dsm-codearts-sub">未在本机检测到 ~/.dsh/.codearts-auth.json 凭据文件。</p>
+          <p className="dsm-codearts-sub">未在本机检测到 CodeArts 桌面端或 ~/.dsh/.codearts-auth.json 的有效凭据文件。</p>
         )}
       </section>
 

@@ -95,6 +95,28 @@ const desktopNorm = normalizeCredential(JSON.stringify({
 assert.equal(desktopNorm.securityToken, 'STSTOKEN999');
 assert.ok(desktopNorm.expiresAt > 0);
 assert.equal(desktopNorm.oauthContext?.dpopKeyPair?.kty, 'EC');
+const desktopAppNorm = normalizeCredential({
+  session: {
+    userId: 'u1',
+    userName: 'tester',
+    domainId: 'd1',
+    accessKey: 'AKDESK999',
+    secretKey: 'SKDESK999',
+    securityToken: 'STSDESK999',
+    refreshToken: 'RTDESK999',
+    expiresAt: Date.now() + 3600000,
+    clientId: 'codearts',
+  },
+  loginContext: {
+    pkcePair: { codeVerifier: 'verif123' },
+    dpopKeyPair: { kty: 'EC', crv: 'P-256' },
+  },
+});
+assert.equal(desktopAppNorm.accessKeyId, 'AKDESK999');
+assert.equal(desktopAppNorm.secretAccessKey, 'SKDESK999');
+assert.equal(desktopAppNorm.securityToken, 'STSDESK999');
+assert.equal(desktopAppNorm.oauthContext?.pkcePair?.codeVerifier, 'verif123');
+assert.equal(desktopAppNorm.oauthContext?.dpopKeyPair?.kty, 'EC');
 const textNorm = normalizeCredential('AK=AKLINE1\nSK=SKLINE2\nSTS=STSLINE3');
 assert.equal(textNorm.accessKeyId, 'AKLINE1');
 assert.equal(textNorm.secretAccessKey, 'SKLINE2');
