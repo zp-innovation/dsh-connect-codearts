@@ -26,6 +26,7 @@ export function AccountPanel(props: {
   const [notice, setNotice] = useState<string | undefined>();
 
   const [rawPaste, setRawPaste] = useState('');
+  const [cookiePaste, setCookiePaste] = useState('');
   const [ak, setAk] = useState('');
   const [sk, setSk] = useState('');
   const [sts, setSts] = useState('');
@@ -335,6 +336,41 @@ export function AccountPanel(props: {
         ) : (
           <p className="dsm-codearts-sub">未在本机检测到 CodeArts 桌面端或 ~/.dsh/.codearts-auth.json 的有效凭据文件。</p>
         )}
+      </section>
+
+      <section className="dsm-codearts-section">
+        <h4 className="dsm-codearts-section-title">浏览器 Cookie 导入</h4>
+        <p className="dsm-codearts-sub">
+          支持 Cookie-Editor / EditThisCookie 导出的 JSON 数组、{"{ cookies: [...] }"}、{"{ name: value }"} 以及 Netscape cookies.txt。
+          Cookie 只用于网页侧身份识别与查询，不能生成 AK/SK 签名，因此不会替代对话所需的凭据。
+        </p>
+        <div className="dsm-codearts-field">
+          <span className="dsm-codearts-field-label">粘贴 Cookie JSON / cookies.txt</span>
+          <textarea
+            className="dsm-codearts-textarea"
+            placeholder='例如 [{"domain":".huaweicloud.com","name":"SessionID","value":"…","path":"/","secure":true}]'
+            value={cookiePaste}
+            onChange={e => setCookiePaste(e.target.value)}
+          />
+          <div className="dsm-codearts-row">
+            <button
+              type="button"
+              className="dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm"
+              disabled={!!busy || !cookiePaste.trim()}
+              onClick={() => runAction('importCookies', async () => {
+                const res = await apiFetch<{ message: string; cookieCount: number; label: string; snapshot: CodeArtsSnapshot }>('/accounts/cookies', {
+                  method: 'POST',
+                  body: JSON.stringify({ raw: cookiePaste.trim() }),
+                });
+                onUpdate(res.snapshot);
+                setCookiePaste('');
+                return res.message || ('已保存 ' + res.cookieCount + ' 条 Cookie（' + res.label + '）');
+              })}
+            >
+              {busy === 'importCookies' ? '解析中…' : '解析并保存 Cookie'}
+            </button>
+          </div>
+        </div>
       </section>
 
       <section className="dsm-codearts-section">

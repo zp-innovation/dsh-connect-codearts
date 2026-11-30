@@ -62,6 +62,8 @@ assert.match(adapterSrc, /originIsLoopback/);
 
 // Behavioral runtime tests against pure ES/TS modules
 const {
+  parseCookieExport,
+  normalizeCookieSession,
   canonicalUriOf,
   canonicalQueryOf,
   signRequest,
@@ -123,6 +125,24 @@ const textNorm = normalizeCredential('AK=AKLINE1\nSK=SKLINE2\nSTS=STSLINE3');
 assert.equal(textNorm.accessKeyId, 'AKLINE1');
 assert.equal(textNorm.secretAccessKey, 'SKLINE2');
 assert.equal(textNorm.securityToken, 'STSLINE3');
+const cookieJson = JSON.stringify([
+  { domain: '.huaweicloud.com', hostOnly: false, httpOnly: true, name: 'masked_user', path: '/', secure: true, session: true, value: 'v****2010' },
+  { domain: '.huaweicloud.com', hostOnly: false, httpOnly: false, name: 'SessionID', path: '/', secure: false, session: true, value: '22934d20-8ec0-4544-9d28-8fe69b23ff3c' },
+  { domain: 'devcloud.cn-north-4.huaweicloud.com', hostOnly: true, httpOnly: false, name: 'HWWAFSESID', path: '/', secure: false, session: true, value: 'a63c573cc0c4541855' },
+]);
+const parsedCookies = parseCookieExport(cookieJson);
+assert.equal(parsedCookies.length, 3);
+assert.equal(parsedCookies[0].name, 'masked_user');
+assert.equal(parseCookieExport(JSON.stringify({ cookies: parsedCookies })).length, 3);
+const netNetscape = parseCookieExport('.huaweicloud.com\tTRUE\t/\tTRUE\t1829814387\tmasked_phone\t189****6066');
+assert.equal(netNetscape.length, 1);
+assert.equal(netNetscape[0].name, 'masked_phone');
+const cookieSession = normalizeCookieSession(cookieJson);
+assert.ok(cookieSession.id.startsWith('codearts-web-'));
+assert.equal(cookieSession.userName, 'v****2010');
+assert.equal(cookieSession.webCookies.length, 3);
+assert.equal(cookieSession.accessKeyId, '');
+
 assert.equal(safeErrorMessage(new Error('Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.aaa.bbb')), 'Authorization: [redacted] [redacted-jwt]');
 
 // 3. Credits deduplication & 7-day absolute expireAt
