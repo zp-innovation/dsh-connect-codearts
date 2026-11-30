@@ -50,6 +50,8 @@ assert.match(upstreamSrc, /\/v1\/model\/builtin/);
 assert.match(upstreamSrc, /benefit-gateway-config/);
 assert.match(upstreamSrc, /package_credit_expiring_amount/);
 assert.match(upstreamSrc, /WELFARE_LEDGER_VERSION/);
+assert.match(upstreamSrc, /AgentCenter/);
+assert.match(upstreamSrc, /PromptCenter/);
 
 const adapterSrc = readFileSync(resolve(base, 'src/adapter.ts'), 'utf8');
 assert.match(adapterSrc, /User-Session-Id/);

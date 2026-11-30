@@ -73,20 +73,24 @@ function compact(value) {
 }
 
 function displayEnabled(row) {
-  return row?.display_enabled !== false && row?.displayEnabled !== false;
+  const params = row?.model_parameters;
+  if (row?.enable === false || params?.enabled === false) return false;
+  return row?.display_enabled !== false && row?.displayEnabled !== false && params?.display_enabled !== false;
 }
 
 function parseCredits(row) {
   const credits = asArray(row?.credit ?? row?.credits);
-  const active = credits.find(item => String(item?.status ?? '') === '0' && Number(item?.input_from ?? -1) === 0)
-    ?? credits.find(item => String(item?.status ?? '') === '0');
+  const active = credits.find(item => String(item?.status ?? '').trim() === '0' && Number(item?.input_from ?? -1) === 0)
+    ?? credits.find(item => String(item?.status ?? '').trim() === '0');
   return String(firstDefined(active?.ratio_display, active?.ratioDisplay, '') ?? '');
 }
 
 function modelRow(raw, source, benefit = false) {
+  const params = raw?.model_parameters ?? {};
   const id = String(firstDefined(
-    raw?.model_parameters?.model_id,
-    raw?.model_parameters?.model_alias,
+    params?.model_id,
+    raw?.model_alias,
+    params?.model_alias,
     raw?.model_id,
     raw?.modelId,
     raw?.model,
@@ -95,20 +99,20 @@ function modelRow(raw, source, benefit = false) {
     raw?.original_id,
   ) ?? '').trim();
   if (!id) return null;
-  const name = String(firstDefined(raw?.model_parameters?.model_alias, raw?.model_name, raw?.name, raw?.title, raw?.description, id) ?? id);
-  const contextWindow = finiteNumber(firstDefined(raw?.context_window, raw?.contextWindow, raw?.context_length), 0);
-  const maxOutputTokens = Math.min(finiteNumber(firstDefined(raw?.max_tokens, raw?.maxTokens, raw?.max_output_tokens), 0), 65536);
+  const name = String(firstDefined(raw?.model_name, params?.model_alias, raw?.name, raw?.title, id) ?? id).trim() || id;
+  const contextWindow = finiteNumber(firstDefined(params?.context_window, raw?.context_window, raw?.contextWindow, raw?.context_length), 0);
+  const maxOutputTokens = Math.min(finiteNumber(firstDefined(params?.max_tokens, raw?.max_tokens, raw?.maxTokens, raw?.max_output_tokens), 0), 65536);
   return {
     id,
     name,
-    providerModel: String(firstDefined(raw?.model_parameters?.model_id, raw?.model_id, id)),
-    supportsImages: Boolean(firstDefined(raw?.supports_images, raw?.supportsImages, false)),
+    providerModel: String(firstDefined(params?.model_id, raw?.model_id, id)),
+    supportsImages: Boolean(firstDefined(params?.supports_images, raw?.supports_images, raw?.supportsImages, false)),
     supportsToolCall: true,
     source,
     benefit: benefit || source === 'benefit',
     contextWindow: contextWindow > 0 ? contextWindow : undefined,
     maxOutputTokens: maxOutputTokens > 0 ? maxOutputTokens : undefined,
-    description: String(firstDefined(raw?.model_desc_en, raw?.model_desc, raw?.description, '') ?? ''),
+    description: String(firstDefined(params?.model_desc_en, params?.model_desc, raw?.model_desc_en, raw?.model_desc, raw?.description, '') ?? ''),
     credits: parseCredits(raw),
     display_enabled: displayEnabled(raw),
   };
@@ -198,43 +202,54 @@ export class CodeArtsUpstreamClient {
     if (!force && this.models.length && now - this.modelsFetchedAt < CATALOG_TTL_MS) return this.models;
     const warnings = [];
     const groups = [];
-    const read = async (url, includeHost = false, domainless = false) => {
-      const response = await this.signedFetch(url, { method: 'GET' }, { includeHost, domainless });
-      if (!response.ok) throw new Error('HTTP ' + response.status);
+    const read = async (url, agentType = '', includeHost = false, domainless = false) => {
+      const headers = {
+        'Content-Type': 'application/json',
+        client_version: 'Vscode_' + UPSTREAM_PLUGIN_VERSION,
+        is_confidential: 'false',
+      };
+      if (agentType) headers['Agent-Type'] = agentType;
+      const response = await this.signedFetch(url, { method: 'GET', headers }, { includeHost, domainless });
+      if (!response.ok) {
+        const errBody = (await response.text().catch(() => '')).trim().slice(0, 200);
+        throw new Error('HTTP ' + response.status + (errBody ? '：' + errBody : ''));
+      }
       return this.readJsonResponse(response, MAX_CATALOG_BYTES);
     };
 
     try {
       const escape = formEncode(UPSTREAM_PLUGIN_VERSION);
       const agentUrl = this.baseUrl + '/v1/agent-center/agents/useragents?offset=0&limit=100&is_primary_agent=true&supported_client=VSCODE&min_compatible_plugin_version=' + escape;
-      const agentData = await read(agentUrl);
+      const agentData = await read(agentUrl, 'AgentCenter');
       const agents = asArray(firstDefined(agentData?.data?.agents, agentData?.agents, agentData?.data));
       const details = [];
       for (const agent of agents.slice(0, 100)) {
         const id = firstDefined(agent?.agent_id, agent?.original_id);
         if (!id) continue;
         try {
-          const data = await read(this.baseUrl + '/v1/agent-center/agents/detail?agent_id=' + formEncode(id));
+          const data = await read(this.baseUrl + '/v1/agent-center/agents/detail?agent_id=' + formEncode(id), 'AgentCenter');
           details.push(...asArray(firstDefined(data?.data?.gpts?.models, data?.gpts?.models, data?.data?.models)));
-        } catch (error) { warnings.push(String(error?.message ?? error)); }
+        } catch (error) { warnings.push('agent 目录 ' + id + '：' + String(error?.message ?? error)); }
       }
       groups.push(['agent', details]);
-    } catch (error) { warnings.push(String(error?.message ?? error)); }
+    } catch (error) { warnings.push('agent 列表：' + String(error?.message ?? error)); }
 
     try {
-      const data = await read(this.baseUrl + '/v1/model/builtin');
+      const data = await read(this.baseUrl + '/v1/model/builtin', 'PromptCenter');
       groups.push(['builtin', firstDefined(data?.payload?.builtinModels, data?.builtinModels, data?.data?.builtinModels)]);
-    } catch (error) { warnings.push(String(error?.message ?? error)); }
+    } catch (error) { warnings.push('builtin 目录：' + String(error?.message ?? error)); }
 
     try {
-      const gate = await read(this.baseUrl + '/v1/benefit-gateway-config');
-      if (firstDefined(gate?.enabled, gate?.payload?.enabled, gate?.data?.enabled) !== false) {
-        const data = await read(this.apiBase + BENEFIT_CONFIG_PATH, true, true);
+      const gate = await read(this.baseUrl + '/v1/benefit-gateway-config', 'PromptCenter');
+      if (firstDefined(gate?.enabled, gate?.payload?.enabled, gate?.data?.enabled) === true) {
+        const data = await read(this.apiBase + BENEFIT_CONFIG_PATH, '', true, true);
         if (String(firstDefined(data?.payload?.error_code, data?.error_code, '0000')) === '0000') {
-          groups.push(['benefit', firstDefined(data?.payload?.result?.models, data?.result?.models, data?.data?.models)]);
+          const rawBenefit = asArray(firstDefined(data?.payload?.result?.models, data?.result?.models, data?.data?.models));
+          rawBenefit.sort((a, b) => finiteNumber(a?.sort, 0) - finiteNumber(b?.sort, 0));
+          groups.push(['benefit', rawBenefit]);
         }
       }
-    } catch (error) { warnings.push(String(error?.message ?? error)); }
+    } catch (error) { warnings.push('福利目录：' + String(error?.message ?? error)); }
 
     const merged = mergeModels(groups);
     if (merged.length === 0) warnings.push('该账号没有返回任何可用模型');
