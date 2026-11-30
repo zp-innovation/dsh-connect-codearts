@@ -79,6 +79,7 @@ const {
   buildUpstreamPayload,
   hostIsLoopback,
   originIsLoopback,
+  deriveSessionId,
 } = await import(pathToFileURL(resolve(base, 'lib/index.js')).href);
 
 // 1. Signing canonicalization & dual-host Host header discipline
@@ -226,6 +227,9 @@ assert.equal(built.tool_choice, 'required');
 assert.ok(built.tools[0].function.name.length <= 64);
 assert.equal(built.messages[0].reasoning_content, undefined);
 assert.equal(built.messages[0].content.length, 1);
+assert.match(deriveSessionId('chat-abc'), /^[0-9a-f]{32}$/);
+assert.equal(deriveSessionId('chat-abc'), deriveSessionId('chat-abc'));
+assert.notEqual(deriveSessionId('chat-abc'), deriveSessionId('chat-abd'));
 assert.equal(hostIsLoopback('127.0.0.1:56294'), true);
 assert.equal(hostIsLoopback('evil.example.com'), false);
 assert.equal(originIsLoopback('http://localhost:3000'), true);

@@ -782,7 +782,7 @@ export function apply(ctx, initialConfig) {
   return;
 }
 
-export { buildUpstreamPayload, CodeArtsAdapter, hostIsLoopback, originIsLoopback } from './adapter.js';
+export { buildUpstreamPayload, CodeArtsAdapter, deriveSessionId, hostIsLoopback, originIsLoopback } from './adapter.js';
 export { canonicalQueryOf, canonicalUriOf, signRequest } from './signing.js';
 export { CodeArtsCredentialStore, normalizeCredential, normalizeCookieSession, parseCookieExport, redactCredential, safeErrorMessage } from './store.js';
 export { CodeArtsUpstreamClient } from './upstream.js';

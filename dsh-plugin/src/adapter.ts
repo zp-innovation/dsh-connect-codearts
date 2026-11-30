@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { request as httpsRequest } from 'node:https';
 import {
   CHAT_PATH,
   MAX_OUTPUT_TOKENS,
@@ -34,6 +35,11 @@ function stripThinking(messages, includeCurrent = false) {
     }
     return copy;
   });
+}
+
+/** 与 CodeArts 官方客户端 / dsh-codearts 一致：chat_id → sha256 前 16 字节十六进制。 */
+export function deriveSessionId(chatId) {
+  return sha256Hex('codearts-session:' + chatId).slice(0, 32);
 }
 
 function shortenToolName(name) {
@@ -81,6 +87,52 @@ export function buildUpstreamPayload(request, modelInfo) {
   body.stream = true;
   body.stream_options = { ...(body.stream_options ?? {}), include_usage: true };
   return body;
+}
+
+/**
+ * 直连 HTTPS 发送签名请求。
+ *
+ * 宿主进程里的 billion-context（bili）会劫持全局 fetch，对 SDK-HMAC-SHA256 签名请求
+ * 拒绝转发（它想压缩 body，压缩会让签名失效，于是返回 signed_request_requires_resign）。
+ * CodeArts 的签名覆盖 body，任何重写都必须由签名方重算，因此这里绕过 fetch，
+ * 直接用 node:https 出网；请求体与签名保持逐字节一致。
+ */
+function openUpstreamStream(targetUrl, headerRecord, body, signal) {
+  return new Promise((resolve, reject) => {
+    const url = new URL(targetUrl);
+    const headers = { ...headerRecord, 'content-length': String(Buffer.byteLength(body, 'utf8')) };
+    const req = httpsRequest(
+      {
+        method: 'POST',
+        protocol: url.protocol,
+        hostname: url.hostname,
+        port: url.port || 443,
+        path: url.pathname + url.search,
+        headers,
+        ...(signal ? { signal } : {}),
+      },
+      res => resolve(res),
+    );
+    req.on('error', reject);
+    req.setTimeout(STREAM_IDLE_TIMEOUT_MS, () => {
+      req.destroy(new Error('CodeArts 上游连接超时'));
+    });
+    req.end(body);
+  });
+}
+
+function readStreamText(stream, limit = 8192) {
+  return new Promise(resolve => {
+    const chunks = [];
+    let total = 0;
+    stream.on('data', chunk => {
+      if (total >= limit) return;
+      chunks.push(chunk);
+      total += chunk.length;
+    });
+    stream.on('end', () => resolve(Buffer.concat(chunks).toString('utf8').slice(0, limit)));
+    stream.on('error', () => resolve(Buffer.concat(chunks).toString('utf8').slice(0, limit)));
+  });
 }
 
 function finiteNumber(value, fallback = 0) {
@@ -199,20 +251,26 @@ export class CodeArtsAdapter {
     if (resolved.benefit || resolved.source === 'benefit') headers.push(['maas_type', 'benefit']);
     if (this.options.stripHarnessIdentity !== false) headers.push(['user-agent', 'CodeArts-DSH/' + PLUGIN_VERSION]);
 
-    const sessionId = await this.client.openSession({ identity: sessionIdentity, model: resolved.id });
-    if (!sessionId) {
-      await this.client.closeSession({ identity: sessionIdentity });
-      throw new Error('CodeArts 会话槽开启失败（宿主未返回会话 id）');
-    }
+    // 会话标识：宿主若发放 session id 就用宿主的（网关侧并发槽）；纯 DSH 宿主没有
+    // codearts.session.open 时，按官方客户端规则用 chat_id 派生，保证 prompt cache 亲和。
+    const chatId = String(callOptions.chatId ?? callOptions.chat_id ?? callOptions.sessionId ?? callOptions.conversationId ?? '') || ('dsh-' + randomUUID());
+    const hostSessionId = await this.client.openSession({ identity: sessionIdentity, model: resolved.id, chatId });
+    const sessionId = hostSessionId || deriveSessionId(chatId);
     headers.push(['User-Session-Id', sessionId]);
+    headers.push(['Session-Id', sessionId]);
+    headers.push(['Chat-Id', chatId]);
 
     const body = JSON.stringify(payload);
     if (Buffer.byteLength(body, 'utf8') > MAX_REQUEST_BYTES) {
       await this.client.closeSession({ sessionId, identity: sessionIdentity });
       throw new Error('CodeArts 对话请求超过 6 MiB');
     }
-    const signed = signRequest('POST', endpoint, headers, body, credential, false);
+    const signingHeaders = headers.filter(([key]) => !['Chat-Id', 'Session-Id', 'User-Session-Id'].includes(key));
+    const signed = signRequest('POST', endpoint, signingHeaders, body, credential, false);
     const outgoingHeaders = new Headers(Object.fromEntries(signed));
+    outgoingHeaders.set('User-Session-Id', sessionId);
+    outgoingHeaders.set('Session-Id', sessionId);
+    outgoingHeaders.set('Chat-Id', chatId);
     if (this.options.stripHarnessIdentity === false) {
       outgoingHeaders.set('user-agent', (options.headers?.['user-agent'] ?? options.headers?.['User-Agent'] ?? 'CodeArts-DSH/' + PLUGIN_VERSION));
     }
@@ -220,28 +278,22 @@ export class CodeArtsAdapter {
     const timer = setTimeout(() => controller.abort(), STREAM_IDLE_TIMEOUT_MS);
     let response;
     try {
-      response = await fetch(endpoint, {
-        method: 'POST',
-        headers: outgoingHeaders,
-        body,
-        signal: controller.signal,
-      });
-      if (!response.ok) {
-        const text = safeErrorMessage(new Error(await response.text())).slice(0, 8192);
-        throw new Error('CodeArts 对话接口返回 HTTP ' + response.status + '：' + text);
+      response = await openUpstreamStream(endpoint, Object.fromEntries(outgoingHeaders), body, controller.signal);
+      const status = Number(response.statusCode ?? 0);
+      if (status < 200 || status >= 300) {
+        const text = safeErrorMessage(new Error(await readStreamText(response))).slice(0, 8192);
+        throw new Error('CodeArts 对话接口返回 HTTP ' + status + '：' + text);
       }
-      if (/text\/html/i.test(response.headers.get('content-type') ?? '')) throw new Error('CodeArts 上游返回了 HTML 页面');
-      if (!response.body) throw new Error('CodeArts 对话接口没有返回流式响应');
-      const reader = response.body.getReader();
+      if (/text\/html/i.test(String(response.headers['content-type'] ?? ''))) {
+        throw new Error('CodeArts 上游返回了 HTML 页面');
+      }
       const decoder = new TextDecoder();
       let buffer = '';
       let sawContent = false;
       let sawDone = false;
       let metadataEvents = 0;
       let metadataBytes = 0;
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
+      for await (const value of response) {
         buffer += decoder.decode(value, { stream: true });
         const lines = buffer.split(/\r?\n/);
         buffer = lines.pop() ?? '';

@@ -866,6 +866,7 @@ defineMethod("transform", [
 
 // src/adapter.ts
 import { randomUUID as randomUUID2 } from "node:crypto";
+import { request as httpsRequest } from "node:https";
 
 // src/constants.ts
 var name = "dsh-connect-codearts";
@@ -1923,6 +1924,9 @@ function stripThinking(messages, includeCurrent = false) {
     return copy;
   });
 }
+function deriveSessionId(chatId) {
+  return sha256Hex("codearts-session:" + chatId).slice(0, 32);
+}
 function shortenToolName(name2) {
   const raw = String(name2 ?? "tool");
   return raw.length > 64 ? "t_" + sha256Hex(raw).slice(0, 16) : raw;
@@ -1963,6 +1967,42 @@ function buildUpstreamPayload(request, modelInfo) {
   body.stream = true;
   body.stream_options = { ...body.stream_options ?? {}, include_usage: true };
   return body;
+}
+function openUpstreamStream(targetUrl, headerRecord, body, signal) {
+  return new Promise((resolve2, reject) => {
+    const url = new URL(targetUrl);
+    const headers = { ...headerRecord, "content-length": String(Buffer.byteLength(body, "utf8")) };
+    const req = httpsRequest(
+      {
+        method: "POST",
+        protocol: url.protocol,
+        hostname: url.hostname,
+        port: url.port || 443,
+        path: url.pathname + url.search,
+        headers,
+        ...signal ? { signal } : {}
+      },
+      (res) => resolve2(res)
+    );
+    req.on("error", reject);
+    req.setTimeout(STREAM_IDLE_TIMEOUT_MS, () => {
+      req.destroy(new Error("CodeArts \u4E0A\u6E38\u8FDE\u63A5\u8D85\u65F6"));
+    });
+    req.end(body);
+  });
+}
+function readStreamText(stream, limit = 8192) {
+  return new Promise((resolve2) => {
+    const chunks = [];
+    let total = 0;
+    stream.on("data", (chunk) => {
+      if (total >= limit) return;
+      chunks.push(chunk);
+      total += chunk.length;
+    });
+    stream.on("end", () => resolve2(Buffer.concat(chunks).toString("utf8").slice(0, limit)));
+    stream.on("error", () => resolve2(Buffer.concat(chunks).toString("utf8").slice(0, limit)));
+  });
 }
 function finiteNumber(value, fallback = 0) {
   const parsed = typeof value === "string" ? Number(value.trim()) : Number(value);
@@ -2064,19 +2104,23 @@ var CodeArtsAdapter = class {
     ];
     if (resolved.benefit || resolved.source === "benefit") headers.push(["maas_type", "benefit"]);
     if (this.options.stripHarnessIdentity !== false) headers.push(["user-agent", "CodeArts-DSH/" + PLUGIN_VERSION]);
-    const sessionId = await this.client.openSession({ identity: sessionIdentity, model: resolved.id });
-    if (!sessionId) {
-      await this.client.closeSession({ identity: sessionIdentity });
-      throw new Error("CodeArts \u4F1A\u8BDD\u69FD\u5F00\u542F\u5931\u8D25\uFF08\u5BBF\u4E3B\u672A\u8FD4\u56DE\u4F1A\u8BDD id\uFF09");
-    }
+    const chatId = String(callOptions.chatId ?? callOptions.chat_id ?? callOptions.sessionId ?? callOptions.conversationId ?? "") || "dsh-" + randomUUID2();
+    const hostSessionId = await this.client.openSession({ identity: sessionIdentity, model: resolved.id, chatId });
+    const sessionId = hostSessionId || deriveSessionId(chatId);
     headers.push(["User-Session-Id", sessionId]);
+    headers.push(["Session-Id", sessionId]);
+    headers.push(["Chat-Id", chatId]);
     const body = JSON.stringify(payload);
     if (Buffer.byteLength(body, "utf8") > MAX_REQUEST_BYTES) {
       await this.client.closeSession({ sessionId, identity: sessionIdentity });
       throw new Error("CodeArts \u5BF9\u8BDD\u8BF7\u6C42\u8D85\u8FC7 6 MiB");
     }
-    const signed = signRequest("POST", endpoint, headers, body, credential, false);
+    const signingHeaders = headers.filter(([key]) => !["Chat-Id", "Session-Id", "User-Session-Id"].includes(key));
+    const signed = signRequest("POST", endpoint, signingHeaders, body, credential, false);
     const outgoingHeaders = new Headers(Object.fromEntries(signed));
+    outgoingHeaders.set("User-Session-Id", sessionId);
+    outgoingHeaders.set("Session-Id", sessionId);
+    outgoingHeaders.set("Chat-Id", chatId);
     if (this.options.stripHarnessIdentity === false) {
       outgoingHeaders.set("user-agent", options.headers?.["user-agent"] ?? options.headers?.["User-Agent"] ?? "CodeArts-DSH/" + PLUGIN_VERSION);
     }
@@ -2084,28 +2128,22 @@ var CodeArtsAdapter = class {
     const timer = setTimeout(() => controller.abort(), STREAM_IDLE_TIMEOUT_MS);
     let response;
     try {
-      response = await fetch(endpoint, {
-        method: "POST",
-        headers: outgoingHeaders,
-        body,
-        signal: controller.signal
-      });
-      if (!response.ok) {
-        const text = safeErrorMessage(new Error(await response.text())).slice(0, 8192);
-        throw new Error("CodeArts \u5BF9\u8BDD\u63A5\u53E3\u8FD4\u56DE HTTP " + response.status + "\uFF1A" + text);
+      response = await openUpstreamStream(endpoint, Object.fromEntries(outgoingHeaders), body, controller.signal);
+      const status = Number(response.statusCode ?? 0);
+      if (status < 200 || status >= 300) {
+        const text = safeErrorMessage(new Error(await readStreamText(response))).slice(0, 8192);
+        throw new Error("CodeArts \u5BF9\u8BDD\u63A5\u53E3\u8FD4\u56DE HTTP " + status + "\uFF1A" + text);
       }
-      if (/text\/html/i.test(response.headers.get("content-type") ?? "")) throw new Error("CodeArts \u4E0A\u6E38\u8FD4\u56DE\u4E86 HTML \u9875\u9762");
-      if (!response.body) throw new Error("CodeArts \u5BF9\u8BDD\u63A5\u53E3\u6CA1\u6709\u8FD4\u56DE\u6D41\u5F0F\u54CD\u5E94");
-      const reader = response.body.getReader();
+      if (/text\/html/i.test(String(response.headers["content-type"] ?? ""))) {
+        throw new Error("CodeArts \u4E0A\u6E38\u8FD4\u56DE\u4E86 HTML \u9875\u9762");
+      }
       const decoder = new TextDecoder();
       let buffer = "";
       let sawContent = false;
       let sawDone = false;
       let metadataEvents = 0;
       let metadataBytes = 0;
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
+      for await (const value of response) {
         buffer += decoder.decode(value, { stream: true });
         const lines = buffer.split(/\r?\n/);
         buffer = lines.pop() ?? "";
@@ -3578,6 +3616,7 @@ export {
   canonicalQueryOf,
   canonicalUriOf,
   createDpopProof,
+  deriveSessionId,
   exchangeAuthorizationCode,
   extractCodeFromCallback,
   generateDpopKeyPair,
