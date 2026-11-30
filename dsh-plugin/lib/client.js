@@ -66,6 +66,7 @@ function AccountPanel(props) {
   const [err, setErr] = (0, import_react.useState)();
   const [notice, setNotice] = (0, import_react.useState)();
   const [rawPaste, setRawPaste] = (0, import_react.useState)("");
+  const [cookiePaste, setCookiePaste] = (0, import_react.useState)("");
   const [ak, setAk] = (0, import_react.useState)("");
   const [sk, setSk] = (0, import_react.useState)("");
   const [sts, setSts] = (0, import_react.useState)("");
@@ -354,6 +355,46 @@ function AccountPanel(props) {
           }
         )
       ] }, cand.key)) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsm-codearts-sub", children: "\u672A\u5728\u672C\u673A\u68C0\u6D4B\u5230 CodeArts \u684C\u9762\u7AEF\u6216 ~/.dsh/.codearts-auth.json \u7684\u6709\u6548\u51ED\u636E\u6587\u4EF6\u3002" })
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "dsm-codearts-section", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h4", { className: "dsm-codearts-section-title", children: "\u6D4F\u89C8\u5668 Cookie \u5BFC\u5165" }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "dsm-codearts-sub", children: [
+        "\u652F\u6301 Cookie-Editor / EditThisCookie \u5BFC\u51FA\u7684 JSON \u6570\u7EC4\u3001",
+        "{ cookies: [...] }",
+        "\u3001",
+        "{ name: value }",
+        " \u4EE5\u53CA Netscape cookies.txt\u3002 Cookie \u53EA\u7528\u4E8E\u7F51\u9875\u4FA7\u8EAB\u4EFD\u8BC6\u522B\u4E0E\u67E5\u8BE2\uFF0C\u4E0D\u80FD\u751F\u6210 AK/SK \u7B7E\u540D\uFF0C\u56E0\u6B64\u4E0D\u4F1A\u66FF\u4EE3\u5BF9\u8BDD\u6240\u9700\u7684\u51ED\u636E\u3002"
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-field", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsm-codearts-field-label", children: "\u7C98\u8D34 Cookie JSON / cookies.txt" }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+          "textarea",
+          {
+            className: "dsm-codearts-textarea",
+            placeholder: '\u4F8B\u5982 [{"domain":".huaweicloud.com","name":"SessionID","value":"\u2026","path":"/","secure":true}]',
+            value: cookiePaste,
+            onChange: (e) => setCookiePaste(e.target.value)
+          }
+        ),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "dsm-codearts-row", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+          "button",
+          {
+            type: "button",
+            className: "dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm",
+            disabled: !!busy || !cookiePaste.trim(),
+            onClick: () => runAction("importCookies", async () => {
+              const res = await apiFetch2("/accounts/cookies", {
+                method: "POST",
+                body: JSON.stringify({ raw: cookiePaste.trim() })
+              });
+              onUpdate(res.snapshot);
+              setCookiePaste("");
+              return res.message || "\u5DF2\u4FDD\u5B58 " + res.cookieCount + " \u6761 Cookie\uFF08" + res.label + "\uFF09";
+            }),
+            children: busy === "importCookies" ? "\u89E3\u6790\u4E2D\u2026" : "\u89E3\u6790\u5E76\u4FDD\u5B58 Cookie"
+          }
+        ) })
+      ] })
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "dsm-codearts-section", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h4", { className: "dsm-codearts-section-title", children: "\u624B\u52A8\u5BFC\u5165 / \u6DFB\u52A0\u8D26\u53F7\u51ED\u636E" }),
