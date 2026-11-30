@@ -64,3 +64,18 @@ node build.mjs              # cargo build wasm32 + 打包 dist/*.zip + sha256（
 - 生产网关已切到 `agent2api:gov403-credits-20261122`。该宿主 `manifest.rs` 不认识 `credential.codearts-refresh.v1`；本包已把 `wasm.json` 降回 18 项 requires，否则插件会被宿主拒绝启动（`当前网关不支持插件所需能力：credential.codearts-refresh.v1`）。旧宿主 beta10 若要启用槽式换证，需要重新声明该能力并切换到支持它的宿主镜像。
 - UI 倒计时已经按 WorkBuddy 同款路径打通：`/api/session` 的 `accountFeatures.codearts` 为 `credit_detail:true / credit_expiry:true / usage:true / usage_detail:false`，credits 行带毫秒 `expireAt`。
 - 逐批明细端点（`package/credit/page`、`ops/credit/overview`、`ops/credit/campaign/{id}`）在生产 snap-access 上均为 404，签名修正（scripts 同款 host/x-sdk-date/x-sdk-content-sha256/x-security-token + unsigned Agent-Type/X-Language）后仍是 404，说明接口未发布而非签名问题。因此当前从 statistics 的 `package_credit_expiring_amount` 拆出「即将到期」积分行，`expireAt = now + 7 天 - 1 分钟`，保守落在 UI 的 7 天窗口内；其余积分仍用订阅 end_date。上游明细接口恢复后可无缝切回逐批精确到期。
+
+## 附加：DSH bundle / Cordis 插件
+
+本仓库根部的 Rust/WASM 包仍是 `agent2api-wasm-codearts-custom`。`dsh-plugin/` 是新增的、独立的 TypeScript/Cordis DSH bundle 插件（包名 `dsh-connect-codearts`），供 DSH Web/Cordis 宿主使用；它不修改根部 `pack.json`、`wasm.json`、`Cargo.toml` 或任何 Rust 源码。
+
+该插件实现 provider `codearts` 适配器、账号凭据、模型目录、积分/福利、设置页和严格 loopback OpenAI 兼容 shim。OAuth/DPoP/PKCE、会话心跳与换证均由宿主能力注入，TypeScript 侧不自建这些流程。构建与自检：
+
+```bash
+cd dsh-plugin
+node build.mjs
+node scripts/test.mjs
+node scripts/check-namespace.mjs
+```
+
+详见 [dsh-plugin/README.md](dsh-plugin/README.md)。

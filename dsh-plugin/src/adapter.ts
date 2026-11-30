@@ -1,0 +1,313 @@
+import { randomUUID } from 'node:crypto';
+import {
+  CHAT_PATH,
+  MAX_OUTPUT_TOKENS,
+  MAX_REQUEST_BYTES,
+  MAX_TOOL_CALLS,
+  PLUGIN_VERSION,
+  PROVIDER,
+  ROUTE_PREFIX,
+  STREAM_IDLE_TIMEOUT_MS,
+  THINKING_RESERVE,
+  UPSTREAM_LANGUAGE,
+  UPSTREAM_PLUGIN_NAME,
+  UPSTREAM_PLUGIN_VERSION,
+} from './constants.js';
+import { sha256Hex, signRequest } from './signing.js';
+import { safeErrorMessage } from './store.js';
+
+function reasoningIsOff(value) {
+  return value === 'off' || value === 'none';
+}
+
+function stripThinking(messages, includeCurrent = false) {
+  if (!Array.isArray(messages)) return [];
+  return messages.map((message, index) => {
+    const copy = { ...message };
+    if (includeCurrent && index === messages.length - 1) return copy;
+    delete copy.reasoning_content;
+    delete copy.reasoning;
+    delete copy.thinking;
+    if (Array.isArray(copy.content)) {
+      copy.content = copy.content.filter(part => !['thinking', 'redacted_thinking'].includes(part?.type));
+    }
+    return copy;
+  });
+}
+
+function shortenToolName(name) {
+  const raw = String(name ?? 'tool');
+  return raw.length > 64 ? 't_' + sha256Hex(raw).slice(0, 16) : raw;
+}
+
+export function buildUpstreamPayload(request, modelInfo) {
+  const body = { ...(request ?? {}) };
+  if (!Array.isArray(body.messages) || body.messages.length === 0) {
+    throw new Error('CodeArts chat requires messages');
+  }
+  body.model = String(body.model ?? '').trim();
+  if (!body.model) throw new Error('CodeArts chat requires a model id');
+  body.messages = stripThinking(body.messages);
+
+  const off = reasoningIsOff(body.reasoning_effort) || reasoningIsOff(body.reasoningEffort) || reasoningIsOff(body.effort) || body.enable_thinking === false;
+  if (off) {
+    delete body.reasoning_effort;
+    delete body.reasoningEffort;
+    delete body.effort;
+    delete body.enable_thinking;
+  }
+  delete body.thinking_off;
+
+  if (Array.isArray(body.tools)) {
+    body.tools = body.tools.map(tool => ({
+      ...tool,
+      function: { ...(tool?.function ?? {}), name: shortenToolName(tool?.function?.name) },
+    }));
+  }
+  if (body.tool_choice === 'required') body.tool_choice = 'auto';
+  if (body.tool_choice?.type === 'function' && body.tool_choice?.function?.name) body.tool_choice = 'required';
+
+  const maxKey = body.max_tokens !== undefined ? 'max_tokens' : body.max_completion_tokens !== undefined ? 'max_completion_tokens' : null;
+  const max = finiteNumber(body[maxKey ?? 'max_tokens'], 0);
+  if (max < 0) delete body[maxKey ?? 'max_tokens'];
+  else {
+    const reserve = max > 0 && max < THINKING_RESERVE ? THINKING_RESERVE : 0;
+    const ceiling = Number(modelInfo?.maxOutputTokens ?? MAX_OUTPUT_TOKENS);
+    body[maxKey ?? 'max_tokens'] = Math.min(MAX_OUTPUT_TOKENS, ceiling, max + reserve);
+    if (maxKey === 'max_completion_tokens') delete body.max_tokens;
+  }
+
+  body.stream = true;
+  body.stream_options = { ...(body.stream_options ?? {}), include_usage: true };
+  return body;
+}
+
+function finiteNumber(value, fallback = 0) {
+  const parsed = typeof value === 'string' ? Number(value.trim()) : Number(value);
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+export class CodeArtsAdapter {
+  constructor(client, options = {}) {
+    this.client = client;
+    this.options = options;
+    this.models = [];
+  }
+
+  setModels(models) {
+    this.models = Array.isArray(models) ? models : [];
+  }
+
+  async providerInfo(provider) {
+    return { id: provider, name: 'CodeArts' };
+  }
+
+  providerRetryPolicy() { return undefined; }
+  imageRequestPricing() { return undefined; }
+  imageRequestTarget(provider, model, image) { return { width: image.width, height: image.height, maxBytes: image.bytes }; }
+
+  async listModels() {
+    return this.client.models.filter(model => model.display_enabled !== false).map(model => ({
+      id: model.id,
+      name: model.name,
+      provider: PROVIDER,
+      description: model.description,
+      contextWindow: model.contextWindow,
+      maxOutputTokens: model.maxOutputTokens,
+      supportsImages: model.supportsImages,
+      supportsToolCall: model.supportsToolCall,
+      benefit: model.benefit,
+      credits: model.credits,
+    }));
+  }
+
+  async resolveModel(provider, model) {
+    if (typeof model !== 'string' || model === '') throw new Error('model_not_found');
+    const exact = this.client.models.find(row => row.id === model);
+    const found = exact ?? this.client.models.find(row => row.id.toLowerCase() === model.toLowerCase());
+    if (!found) throw new Error('model_not_found');
+    return { provider, id: found.id, name: found.name, ...found };
+  }
+
+  async prepareCall(provider, model, signal) {
+    const resolved = await this.resolveModel(provider, model, signal);
+    return { model: resolved, stream: options => this.stream({ ...options, model: resolved.id }) };
+  }
+
+  async *stream(options) {
+    const resolved = await this.resolveModel(PROVIDER, options.model);
+    const payload = buildUpstreamPayload(options, resolved);
+    const credential = await this.client.store.ensure();
+    const endpoint = this.client.baseUrl + CHAT_PATH;
+    const headers = [
+      ['Content-Type', 'application/json'],
+      ['Accept', 'text/event-stream'],
+      ['client_version', 'Vscode_' + UPSTREAM_PLUGIN_VERSION],
+      ['Agent-Type', 'ChatAgent'],
+      ['X-Language', UPSTREAM_LANGUAGE],
+      ['is_confidential', 'false'],
+      ['plugin-name', UPSTREAM_PLUGIN_NAME],
+      ['plugin-version', UPSTREAM_PLUGIN_VERSION],
+      ['model-id', resolved.id],
+      ['model-name', resolved.name],
+      ['x-model-id', resolved.id],
+    ];
+    if (resolved.benefit || resolved.source === 'benefit') headers.push(['maas_type', 'benefit']);
+    if (this.options.stripHarnessIdentity !== false) headers.push(['user-agent', 'CodeArts-DSH/' + PLUGIN_VERSION]);
+
+    const sessionId = await this.client.openSession();
+    if (!sessionId) {
+      await this.client.closeSession();
+      throw new Error('CodeArts 会话槽开启失败（宿主未返回会话 id）');
+    }
+    headers.push(['User-Session-Id', sessionId]);
+
+    const body = JSON.stringify(payload);
+    if (Buffer.byteLength(body, 'utf8') > MAX_REQUEST_BYTES) {
+      await this.client.closeSession();
+      throw new Error('CodeArts 对话请求超过 6 MiB');
+    }
+    const signed = signRequest('POST', endpoint, headers, body, credential, false);
+    const outgoingHeaders = new Headers(Object.fromEntries(signed));
+    if (this.options.stripHarnessIdentity === false) outgoingHeaders.set('user-agent', (options.headers?.['user-agent'] ?? options.headers?.['User-Agent'] ?? 'CodeArts-DSH/' + PLUGIN_VERSION));
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), STREAM_IDLE_TIMEOUT_MS);
+    let response;
+    try {
+      response = await fetch(endpoint, {
+        method: 'POST',
+        headers: outgoingHeaders,
+        body,
+        signal: controller.signal,
+      });
+      if (!response.ok) {
+        const text = safeErrorMessage(new Error(await response.text())).slice(0, 8192);
+        throw new Error('CodeArts 对话接口返回 HTTP ' + response.status + '：' + text);
+      }
+      if (/text\/html/i.test(response.headers.get('content-type') ?? '')) throw new Error('CodeArts 上游返回了 HTML 页面');
+      if (!response.body) throw new Error('CodeArts 对话接口没有返回流式响应');
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let sawContent = false;
+      let sawDone = false;
+      let metadataEvents = 0;
+      let metadataBytes = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split(/\r?\n/);
+        buffer = lines.pop() ?? '';
+        for (const line of lines) {
+          if (!line.startsWith('data:')) continue;
+          const raw = line.slice(5).trim();
+          if (!raw) continue;
+          if (raw === '[DONE]') { sawDone = true; continue; }
+          let event;
+          try { event = JSON.parse(raw); } catch { continue; }
+          if (!sawContent) {
+            metadataEvents += 1;
+            metadataBytes += Buffer.byteLength(raw, 'utf8');
+            if (metadataEvents > 128 || metadataBytes > 64 * 1024) {
+              throw new Error('CodeArts 上游在给出内容前已发送超过 64 KiB 的元数据');
+            }
+          }
+          const delta = event?.choices?.[0]?.delta ?? {};
+          if (typeof delta.content === 'string' && delta.content) {
+            sawContent = true;
+            yield { type: 'text', text: delta.content };
+          }
+          if (typeof delta.reasoning_content === 'string' && delta.reasoning_content) {
+            sawContent = true;
+            yield { type: 'reasoning', text: delta.reasoning_content };
+          }
+          if (Array.isArray(delta.tool_calls)) {
+            for (const call of delta.tool_calls.slice(0, MAX_TOOL_CALLS)) {
+              const args = typeof call.function?.arguments === 'string' ? call.function.arguments : '';
+              if (call.function?.name || args) {
+                sawContent = true;
+                yield { type: 'tool-call', id: call.id || randomUUID(), name: call.function?.name ?? '', arguments: args };
+              }
+            }
+          }
+          if (event?.usage) yield { type: 'usage', usage: event.usage };
+        }
+      }
+      if (!sawContent) throw new Error('CodeArts 上游流结束但未返回任何内容（空回答按失败处理，以便换账号重试）');
+      if (!sawDone) throw new Error('CodeArts 上游流在 [DONE] 前中断');
+    } catch (error) {
+      throw new Error(safeErrorMessage(error));
+    } finally {
+      clearTimeout(timer);
+      await this.client.closeSession();
+    }
+  }
+}
+
+export function hostIsLoopback(host) {
+  if (!host) return true;
+  const value = String(host).split(':')[0].toLowerCase();
+  return value === 'localhost' || value === '127.0.0.1' || value === '::1' || value === '[::1]';
+}
+
+export function originIsLoopback(origin) {
+  if (!origin) return true;
+  try {
+    const url = new URL(origin);
+    return url.protocol === 'http:' && hostIsLoopback(url.hostname);
+  } catch { return false; }
+}
+
+function json(res, status, value) {
+  res.statusCode = status;
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.end(JSON.stringify(value));
+}
+
+export async function handleLoopbackRequest(req, res, deps) {
+  if (!hostIsLoopback(req.headers.host)) return json(res, 403, { error: { message: 'host_not_allowed' } });
+  if (!originIsLoopback(req.headers.origin)) return json(res, 403, { error: { message: 'origin_not_allowed' } });
+  const bearer = String(req.headers.authorization ?? '').replace(/^Bearer\s+/i, '');
+  if (!deps.bearerToken || bearer !== deps.bearerToken) return json(res, 401, { error: { message: 'unauthorized' } });
+  const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+  const shimBase = ROUTE_PREFIX + '/shim';
+  const pathname = url.pathname.startsWith(shimBase) ? url.pathname.slice(shimBase.length) : url.pathname;
+  if (pathname === '/v1/models' && req.method === 'GET') {
+    const models = await deps.adapter.listModels();
+    return json(res, 200, { object: 'list', data: models.map(model => ({ id: model.id, object: 'model' })) });
+  }
+  if (pathname !== '/v1/chat/completions' || req.method !== 'POST') return json(res, 404, { error: { message: 'not_found' } });
+
+  const chunks = [];
+  for await (const chunk of req) chunks.push(chunk);
+  let payload;
+  try { payload = JSON.parse(Buffer.concat(chunks).toString('utf8')); }
+  catch { return json(res, 400, { error: { message: 'invalid_json' } }); }
+
+  if (payload.stream === false) {
+    let content = '';
+    let reasoning = '';
+    const toolCalls = [];
+    for await (const chunk of deps.adapter.stream(payload)) {
+      if (chunk.type === 'text') content += chunk.text;
+      if (chunk.type === 'reasoning') reasoning += chunk.text;
+      if (chunk.type === 'tool-call') toolCalls.push(chunk);
+    }
+    return json(res, 200, { choices: [{ message: { role: 'assistant', content, reasoning_content: reasoning, tool_calls: toolCalls }, finish_reason: toolCalls.length ? 'tool_calls' : 'stop' }] });
+  }
+
+  res.statusCode = 200;
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache');
+  try {
+    for await (const chunk of deps.adapter.stream(payload)) {
+      if (chunk.type !== 'text' && chunk.type !== 'reasoning' && chunk.type !== 'tool-call') continue;
+      res.write('data: ' + JSON.stringify({ choices: [{ delta: chunk }] }) + '\n\n');
+    }
+    res.write('data: [DONE]\n\n');
+  } catch (error) {
+    res.write('data: ' + JSON.stringify({ error: { message: safeErrorMessage(error) } }) + '\n\n');
+  }
+  res.end();
+}

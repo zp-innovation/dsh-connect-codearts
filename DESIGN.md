@@ -291,3 +291,10 @@ TcpListener、flow `codearts_login_<24urlsafe>`、300s、8 flow 上限、Complet
 - [ ] src/lib.rs（metadata + handle 方法表）
 - [ ] cargo check 通过 + check.mjs 收紧
 - [ ] 构建 dist + 部署 + 灰度验证
+
+## 附：TypeScript/Cordis 插件移植边界
+
+- 新插件位于 `dsh-plugin/`，包名 `dsh-connect-codearts`，provider 仍为 `codearts`；根部 Rust/WASM 包及 AGPL/SOURCES 不改动。
+- DSH 侧只实现 wire/UI/缓存：签名、SSE、统计、模型三源、福利台账按本文件协议复刻；OAuth/DPoP/PKCE、换证与会话心跳由宿主能力注入。
+- 积分 `expireAt` 保持绝对毫秒且落在 `now..now+7d`；`usageTotalPackageCredit` 与分项和不重复计时；福利幂等键先落盘再回读确认。
+- CSS 只允许 `dsm-codearts-*`，由 `scripts/check-namespace.mjs` 强制。
