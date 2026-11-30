@@ -106,7 +106,8 @@ var settings_codearts_default = {
 };
 
 // src/client/locale.ts
-globalThis.__dshCodeArtsLocale = settings_codearts_default?.zh ?? {};
+var LOCALE_MESSAGES = settings_codearts_default ?? { zh: {}, en: {} };
+globalThis.__dshCodeArtsLocale = LOCALE_MESSAGES.zh ?? {};
 
 // src/client/index.tsx
 var import_jsx_runtime = require("react/jsx-runtime");
@@ -257,8 +258,7 @@ function CodeArtsSettingsCard() {
 function apply(ctx) {
   const disposers = [];
   if (typeof ctx.locale?.register === "function") {
-    const messages = globalThis.__dshCodeArtsLocale ?? {};
-    disposers.push(ctx.locale.register(LOCALE_NS, messages));
+    ctx.effect?.(() => ctx.locale.register(LOCALE_NS, LOCALE_MESSAGES), "dsh-connect-codearts: settings copy");
     ctx.locale.bind?.(LOCALE_NS);
   }
   const label = (locale) => locale?.t?.("nav.panel", LOCALE_NS) ?? locale?.t?.(LOCALE_NS + ".nav.panel") ?? "CodeArts";

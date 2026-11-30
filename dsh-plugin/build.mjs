@@ -9,8 +9,11 @@ let esbuild;
 try { esbuild = require('esbuild'); }
 catch { esbuild = require('D:/Development/Agent2Plugin/plugins/dsh-billion-context/node_modules/esbuild'); }
 
+const alias = {
+  '@deepseek-ai/schemastery': 'C:/Users/Administrator/.dsh/profiles/desktop/node_modules/@deepseek-ai/schemastery/lib/index.mjs',
+};
+
 const serverExternals = [
-  '@deepseek-ai/schemastery',
   '@deepseek-ai/cordis',
   '@deepseek-ai/dsh-atomic-write',
   '@deepseek-ai/dsh-home-paths',
@@ -33,6 +36,7 @@ await esbuild.build({
   format: 'esm',
   target: 'node22',
   sourcemap: false,
+  alias,
   external: serverExternals,
 });
 

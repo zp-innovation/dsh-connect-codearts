@@ -153,7 +153,14 @@ export async function apply(ctx, initialConfig) {
       const server = injected.webServer;
       const register = (routePath, handler) => {
         if (typeof server?.register !== 'function') return () => {};
-        return server.register({ kind: 'exact', path: routePath, handler });
+        try {
+          return server.register({ kind: 'exact', path: routePath, handler });
+        } catch (error) {
+          // HMR can leave a stale exact route mounted on the old fiber. The
+          // replacement registration owns the path now; keep the new handler.
+          if (!/duplicate exact route/i.test(String(error?.message ?? error))) throw error;
+          return () => {};
+        }
       };
       const jsonHandler = fn => async (req, res) => {
         try { json(res, 200, await fn(req, res)); }
@@ -209,5 +216,5 @@ export async function apply(ctx, initialConfig) {
     });
   }
 
-  return { status, client, adapter, store, persistPath };
+  return;
 }

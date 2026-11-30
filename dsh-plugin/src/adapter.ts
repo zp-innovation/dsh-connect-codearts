@@ -6,6 +6,7 @@ import {
   MAX_TOOL_CALLS,
   PLUGIN_VERSION,
   PROVIDER,
+  PROVIDER_DISPLAY_NAME,
   ROUTE_PREFIX,
   STREAM_IDLE_TIMEOUT_MS,
   THINKING_RESERVE,
@@ -98,8 +99,8 @@ export class CodeArtsAdapter {
     this.models = Array.isArray(models) ? models : [];
   }
 
-  async providerInfo(provider) {
-    return { id: provider, name: 'CodeArts' };
+  providerInfo(provider) {
+    return { id: provider, name: PROVIDER_DISPLAY_NAME };
   }
 
   providerRetryPolicy() { return undefined; }

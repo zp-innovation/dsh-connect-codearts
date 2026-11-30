@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { LOCALE_NS, PLUGIN_VERSION, PROVIDER, ROUTE_PREFIX, SETTINGS_SECTION_ID } from '../constants.js';
-import './locale.js';
+import { LOCALE_MESSAGES } from './locale.js';
 
 export const name = 'dsh-connect-codearts';
 export const inject = ['slots', 'locale'];
@@ -124,8 +124,7 @@ function CodeArtsSettingsCard() {
 export function apply(ctx) {
   const disposers = [];
   if (typeof ctx.locale?.register === 'function') {
-    const messages = globalThis.__dshCodeArtsLocale ?? {};
-    disposers.push(ctx.locale.register(LOCALE_NS, messages));
+    ctx.effect?.(() => ctx.locale.register(LOCALE_NS, LOCALE_MESSAGES), 'dsh-connect-codearts: settings copy');
     ctx.locale.bind?.(LOCALE_NS);
   }
   const label = locale => locale?.t?.('nav.panel', LOCALE_NS) ?? locale?.t?.(LOCALE_NS + '.nav.panel') ?? 'CodeArts';
