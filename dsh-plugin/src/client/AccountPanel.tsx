@@ -27,6 +27,9 @@ export function AccountPanel(props: {
 
   const [rawPaste, setRawPaste] = useState('');
   const [cookiePaste, setCookiePaste] = useState('');
+  const [oauthState, setOauthState] = useState('');
+  const [authorizeUrl, setAuthorizeUrl] = useState('');
+  const [callbackPaste, setCallbackPaste] = useState('');
   const [ak, setAk] = useState('');
   const [sk, setSk] = useState('');
   const [sts, setSts] = useState('');
@@ -339,16 +342,95 @@ export function AccountPanel(props: {
       </section>
 
       <section className="dsm-codearts-section">
-        <h4 className="dsm-codearts-section-title">浏览器 Cookie 导入</h4>
+        <h4 className="dsm-codearts-section-title">网页登录（OAuth + PKCE + DPoP）</h4>
         <p className="dsm-codearts-sub">
-          支持 Cookie-Editor / EditThisCookie 导出的 JSON 数组、{"{ cookies: [...] }"}、{"{ name: value }"} 以及 Netscape cookies.txt。
-          Cookie 只用于网页侧身份识别与查询，不能生成 AK/SK 签名，因此不会替代对话所需的凭据。
+          与 CodeArts 桌面端同一套授权：生成授权链接 → 浏览器完成华为云登录 → 把地址栏里的完整回调地址粘回来换 AK/SK。
+          换到的凭据自带 PKCE/DPoP，可在过期前直连 STS 自动续期，无需宿主能力。
         </p>
+
+        <div className="dsm-codearts-row">
+          <button
+            type="button"
+            className="dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm"
+            disabled={!!busy}
+            onClick={() => runAction('oauthStart', async () => {
+              const res = await apiFetch<{ state: string; authorizeUrl: string }>('/oauth/start', {
+                method: 'POST',
+                body: JSON.stringify({}),
+              });
+              setOauthState(res.state);
+              setAuthorizeUrl(res.authorizeUrl);
+              return '授权链接已生成，请在浏览器打开并完成登录';
+            })}
+          >
+            {busy === 'oauthStart' ? '生成中…' : '生成授权链接'}
+          </button>
+          {authorizeUrl ? (
+            <>
+              <button
+                type="button"
+                className="dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm"
+                onClick={() => {
+                  try { navigator.clipboard?.writeText(authorizeUrl); } catch {}
+                }}
+              >
+                复制链接
+              </button>
+              <button
+                type="button"
+                className="dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm"
+                onClick={() => { try { window.open(authorizeUrl, '_blank', 'noopener'); } catch {} }}
+              >
+                在浏览器打开
+              </button>
+            </>
+          ) : null}
+        </div>
+
+        {authorizeUrl ? (
+          <input
+            className="dsm-codearts-input dsm-codearts-code"
+            readOnly
+            value={authorizeUrl}
+            onFocus={e => e.currentTarget.select()}
+          />
+        ) : null}
+
         <div className="dsm-codearts-field">
-          <span className="dsm-codearts-field-label">粘贴 Cookie JSON / cookies.txt</span>
+          <span className="dsm-codearts-field-label">粘贴回调地址（含 code=…）或授权码</span>
           <textarea
             className="dsm-codearts-textarea"
-            placeholder='例如 [{"domain":".huaweicloud.com","name":"SessionID","value":"…","path":"/","secure":true}]'
+            placeholder="http://127.0.0.1:43123/oauth/callback?code=…"
+            value={callbackPaste}
+            onChange={e => setCallbackPaste(e.target.value)}
+          />
+          <div className="dsm-codearts-row">
+            <button
+              type="button"
+              className="dsm-codearts-btn dsm-codearts-btn-primary dsm-codearts-btn-sm"
+              disabled={!!busy || !oauthState || !callbackPaste.trim()}
+              onClick={() => runAction('oauthFinish', async () => {
+                const res = await apiFetch<{ snapshot: CodeArtsSnapshot }>('/oauth/finish', {
+                  method: 'POST',
+                  body: JSON.stringify({ state: oauthState, callbackUrl: callbackPaste.trim() }),
+                });
+                onUpdate(res.snapshot);
+                setCallbackPaste('');
+                setAuthorizeUrl('');
+                setOauthState('');
+                return '网页登录成功，凭据已保存并可自动续期';
+              })}
+            >
+              {busy === 'oauthFinish' ? '换取中…' : '完成登录'}
+            </button>
+          </div>
+        </div>
+
+        <div className="dsm-codearts-field">
+          <span className="dsm-codearts-field-label">或者：粘贴浏览器 Cookie，由插件直接走授权链换取凭据</span>
+          <textarea
+            className="dsm-codearts-textarea"
+            placeholder='支持 Cookie-Editor / EditThisCookie 导出的 JSON 数组、{"cookies":[…]} 或 Netscape cookies.txt'
             value={cookiePaste}
             onChange={e => setCookiePaste(e.target.value)}
           />
@@ -357,17 +439,17 @@ export function AccountPanel(props: {
               type="button"
               className="dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm"
               disabled={!!busy || !cookiePaste.trim()}
-              onClick={() => runAction('importCookies', async () => {
-                const res = await apiFetch<{ message: string; cookieCount: number; label: string; snapshot: CodeArtsSnapshot }>('/accounts/cookies', {
+              onClick={() => runAction('oauthCookies', async () => {
+                const res = await apiFetch<{ snapshot: CodeArtsSnapshot; callbackUrl: string }>('/oauth/cookies', {
                   method: 'POST',
                   body: JSON.stringify({ raw: cookiePaste.trim() }),
                 });
                 onUpdate(res.snapshot);
                 setCookiePaste('');
-                return res.message || ('已保存 ' + res.cookieCount + ' 条 Cookie（' + res.label + '）');
+                return '已用 Cookie 换取 AK/SK 凭据并保存';
               })}
             >
-              {busy === 'importCookies' ? '解析中…' : '解析并保存 Cookie'}
+              {busy === 'oauthCookies' ? '换取中…' : '用 Cookie 换取凭据'}
             </button>
           </div>
         </div>

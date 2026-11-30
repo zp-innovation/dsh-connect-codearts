@@ -12,6 +12,16 @@ import {
 import { logInfo, readFailures, readLogs, recordFailure } from './logger.js';
 import { CodeArtsCredentialStore, displayNameOf, identityOf, parseCookieExport, safeErrorMessage } from './store.js';
 import { CodeArtsUpstreamClient } from './upstream.js';
+import {
+  authorizeWithCookies,
+  buildAuthorizeUrl,
+  exchangeAuthorizationCode,
+  extractCodeFromCallback,
+  generateDpopKeyPair,
+  generatePkcePair,
+} from './oauth.js';
+import { OAUTH_CLIENT_ID, OAUTH_STATE_TTL_MS } from './constants.js';
+import { randomBytes } from 'node:crypto';
 
 export const Config = z.object({
   enabled: z.boolean().default(true).description('Enable the CodeArts provider route').volatile(),
@@ -215,6 +225,14 @@ export function apply(ctx, initialConfig) {
     };
   };
 
+  const pendingOAuth = new Map();
+  const pruneOAuthState = () => {
+    const now = Date.now();
+    for (const [key, value] of pendingOAuth.entries()) {
+      if (now - value.createdAt > OAUTH_STATE_TTL_MS) pendingOAuth.delete(key);
+    }
+  };
+
   const adapter = new CodeArtsAdapter(client, {
     stripHarnessIdentity: config.stripHarnessIdentity,
     getPreferences,
@@ -293,6 +311,24 @@ export function apply(ctx, initialConfig) {
     });
   }
   disposers.push(() => disposeHandle(discoveryHandle));
+
+  const saveOAuthCredential = async (tokenFields, pkce, dpopKeyPair, extra = {}) => {
+    const saved = store.set({
+      ...tokenFields,
+      oauthContext: {
+        pkcePair: { codeVerifier: pkce.codeVerifier, codeChallenge: pkce.codeChallenge, codeChallengeMethod: pkce.codeChallengeMethod },
+        dpopKeyPair,
+        clientId: tokenFields.clientId || OAUTH_CLIENT_ID,
+        ...(extra.port ? { redirectPort: extra.port } : {}),
+      },
+      source: 'oauth-web',
+    }, { source: 'oauth-web' });
+    client.clearUsageCache();
+    try { await client.refreshModels(true); adapter.setModels(client.models); } catch {}
+    refreshModelDiscovery();
+    logInfo('oauth credential saved:', saved.identity);
+    return saved;
+  };
 
   const buildSnapshot = async (options = {}) => {
     const live = readLiveConfig();
@@ -476,6 +512,78 @@ export function apply(ctx, initialConfig) {
           refreshModelDiscovery();
           logInfo('account imported:', saved.identity);
           return { ok: true, credential: saved, snapshot: await buildSnapshot({ detail: true, refresh: true }) };
+        })],
+        [ROUTE_PREFIX + '/oauth/start', jsonHandler(async req => {
+          const body = await readBody(req);
+          pruneOAuthState();
+          const port = Number(body.port) > 0 ? Number(body.port) : 43123;
+          const pkce = generatePkcePair();
+          const dpopKeyPair = generateDpopKeyPair();
+          const ticketId = randomBytes(32).toString('hex');
+          const state = randomBytes(12).toString('hex');
+          pendingOAuth.set(state, { pkce, dpopKeyPair, ticketId, port, createdAt: Date.now() });
+          const authorizeUrl = buildAuthorizeUrl({
+            codeChallenge: pkce.codeChallenge,
+            ticketId,
+            port,
+            clientId: OAUTH_CLIENT_ID,
+          });
+          logInfo('oauth authorize url generated:', state);
+          return {
+            state,
+            port,
+            authorizeUrl,
+            expiresAt: Date.now() + OAUTH_STATE_TTL_MS,
+            hint: '在浏览器打开授权链接完成登录，然后粘贴地址栏里的完整回调地址（含 code=…）',
+          };
+        })],
+        [ROUTE_PREFIX + '/oauth/finish', jsonHandler(async req => {
+          const body = await readBody(req);
+          pruneOAuthState();
+          const state = String(body.state || '');
+          const pending = pendingOAuth.get(state);
+          if (!pending) throw new Error('授权会话已过期或不存在，请重新生成授权链接');
+          const code = extractCodeFromCallback(body.callbackUrl ?? body.code ?? body.raw ?? '');
+          const tokenFields = await exchangeAuthorizationCode({
+            code,
+            codeVerifier: pending.pkce.codeVerifier,
+            dpopKeyPair: pending.dpopKeyPair,
+            port: pending.port,
+            clientId: OAUTH_CLIENT_ID,
+          });
+          pendingOAuth.delete(state);
+          const saved = await saveOAuthCredential(tokenFields, pending.pkce, pending.dpopKeyPair, { port: pending.port });
+          return { ok: true, credential: saved, snapshot: await buildSnapshot({ detail: true, refresh: true }) };
+        })],
+        [ROUTE_PREFIX + '/oauth/cookies', jsonHandler(async req => {
+          const body = await readBody(req);
+          const cookies = parseCookieExport(body.cookies ?? body.raw ?? body.text ?? body);
+          const pkce = generatePkcePair();
+          const dpopKeyPair = generateDpopKeyPair();
+          const ticketId = randomBytes(32).toString('hex');
+          const port = Number(body.port) > 0 ? Number(body.port) : 43123;
+          const authorized = await authorizeWithCookies({
+            cookies,
+            pkce,
+            codeChallenge: pkce.codeChallenge,
+            ticketId,
+            port,
+            clientId: OAUTH_CLIENT_ID,
+          });
+          const tokenFields = await exchangeAuthorizationCode({
+            code: authorized.code,
+            codeVerifier: pkce.codeVerifier,
+            dpopKeyPair,
+            port,
+            clientId: OAUTH_CLIENT_ID,
+          });
+          const saved = await saveOAuthCredential(tokenFields, pkce, dpopKeyPair, { port });
+          return {
+            ok: true,
+            credential: saved,
+            callbackUrl: authorized.callbackUrl,
+            snapshot: await buildSnapshot({ detail: true, refresh: true }),
+          };
         })],
         [ROUTE_PREFIX + '/accounts/cookies', jsonHandler(async req => {
           const body = await readBody(req);
@@ -678,3 +786,5 @@ export { buildUpstreamPayload, CodeArtsAdapter, hostIsLoopback, originIsLoopback
 export { canonicalQueryOf, canonicalUriOf, signRequest } from './signing.js';
 export { CodeArtsCredentialStore, normalizeCredential, normalizeCookieSession, parseCookieExport, redactCredential, safeErrorMessage } from './store.js';
 export { CodeArtsUpstreamClient } from './upstream.js';
+
+export { buildAuthorizeUrl, createDpopProof, exchangeAuthorizationCode, extractCodeFromCallback, generateDpopKeyPair, generatePkcePair, tokenToCredential } from './oauth.js';

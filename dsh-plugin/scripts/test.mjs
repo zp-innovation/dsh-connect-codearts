@@ -62,6 +62,12 @@ assert.match(adapterSrc, /originIsLoopback/);
 
 // Behavioral runtime tests against pure ES/TS modules
 const {
+  generatePkcePair,
+  generateDpopKeyPair,
+  createDpopProof,
+  buildAuthorizeUrl,
+  extractCodeFromCallback,
+  tokenToCredential,
   parseCookieExport,
   normalizeCookieSession,
   canonicalUriOf,
@@ -125,6 +131,44 @@ const textNorm = normalizeCredential('AK=AKLINE1\nSK=SKLINE2\nSTS=STSLINE3');
 assert.equal(textNorm.accessKeyId, 'AKLINE1');
 assert.equal(textNorm.secretAccessKey, 'SKLINE2');
 assert.equal(textNorm.securityToken, 'STSLINE3');
+const pkce = generatePkcePair();
+assert.match(pkce.codeVerifier, /^[A-Za-z0-9_-]{43}$/);
+assert.match(pkce.codeChallenge, /^[A-Za-z0-9_-]{43}$/);
+assert.notEqual(pkce.codeVerifier, pkce.codeChallenge);
+const dpop = generateDpopKeyPair();
+assert.equal(dpop.publicKey.kty, 'EC');
+assert.equal(dpop.publicKey.crv, 'P-256');
+assert.match(dpop.privateKey, /BEGIN PRIVATE KEY/);
+const proof = createDpopProof(dpop, 'POST', 'https://sts.cn-north-4.myhuaweicloud.com/v1/oauth2/tokens');
+const [ph, pl, ps] = proof.split('.');
+assert.equal(ph.split('.').length, 1);
+const proofHeader = JSON.parse(Buffer.from(ph, 'base64url').toString('utf8'));
+const proofPayload = JSON.parse(Buffer.from(pl, 'base64url').toString('utf8'));
+assert.equal(proofHeader.alg, 'ES256');
+assert.equal(proofHeader.typ, 'dpop+jwt');
+assert.equal(proofHeader.jwk.kty, 'EC');
+assert.equal(proofPayload.htm, 'POST');
+assert.equal(proofPayload.htu, 'https://sts.cn-north-4.myhuaweicloud.com/v1/oauth2/tokens');
+assert.equal(Buffer.from(ps, 'base64url').length, 64);
+const authUrl = buildAuthorizeUrl({ codeChallenge: pkce.codeChallenge, ticketId: 'tid', port: 43123 });
+assert.match(authUrl, /^https:\/\/codearts\.huaweicloud\.com\/portal\/authorize\?/);
+assert.match(authUrl, /code_challenge_method=SHA-256/);
+assert.match(authUrl, /client_id=codearts/);
+assert.match(authUrl, /port=43123/);
+assert.equal(extractCodeFromCallback('http://127.0.0.1:43123/oauth/callback?code=abc123'), 'abc123');
+assert.equal(extractCodeFromCallback('abcdefgh12345678'), 'abcdefgh12345678');
+const tokenFields = tokenToCredential({
+  user_id: 'u1',
+  user_name: 'tester',
+  domain_id: 'd1',
+  refresh_token: 'rt1',
+  credentials: { access_key_id: 'AK1', secret_access_key: 'SK1', security_token: 'STS1', expiration: new Date(Date.now() + 7200000).toISOString() },
+});
+assert.equal(tokenFields.accessKeyId, 'AK1');
+assert.equal(tokenFields.securityToken, 'STS1');
+assert.equal(tokenFields.refreshToken, 'rt1');
+assert.ok(tokenFields.expiresAt > Date.now());
+
 const cookieJson = JSON.stringify([
   { domain: '.huaweicloud.com', hostOnly: false, httpOnly: true, name: 'masked_user', path: '/', secure: true, session: true, value: 'v****2010' },
   { domain: '.huaweicloud.com', hostOnly: false, httpOnly: false, name: 'SessionID', path: '/', secure: false, session: true, value: '22934d20-8ec0-4544-9d28-8fe69b23ff3c' },

@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync,
 import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { MAX_TOKEN_LENGTH } from './constants.js';
+import { refreshWithDpop } from './oauth.js';
 
 export function safeErrorMessage(error) {
   const raw = error instanceof Error ? error.message : String(error ?? 'unknown error');
@@ -687,33 +688,71 @@ export class CodeArtsCredentialStore {
   async refresh() {
     const credential = this.get();
     if (!credential) throw new Error('CodeArts 账号缺少可用的临时凭据，请重新登录');
-    const relogin = () => {
+    const relogin = (reason) => {
       credential.needsRelogin = true;
-      credential.needsReloginReason = 'CodeArts 凭据缺少 refresh token 或 OAuth 上下文（PKCE/DPoP），无法续期，请重新登录';
+      credential.needsReloginReason = reason
+        || 'CodeArts 凭据缺少 refresh token 或 OAuth 上下文（PKCE/DPoP），无法续期，请重新登录';
       this.persistAll();
       throw new Error(credential.needsReloginReason);
     };
     if (!this.canRefresh(credential)) relogin();
-    if (typeof globalThis.__codeartsHostCredentialRefresh !== 'function') relogin();
-    const before = JSON.stringify(credential);
+
+    const hostRefresh = globalThis.__codeartsHostCredentialRefresh;
+    const directReady = Boolean(
+      credential.refreshToken
+      && credential.oauthContext?.pkcePair?.codeVerifier
+      && credential.oauthContext?.dpopKeyPair?.privateKey,
+    );
+
     let next;
-    try { next = await globalThis.__codeartsHostCredentialRefresh({}); } catch { relogin(); }
-    const token = typeof next === 'string' ? next : next?.accessKeyId || next?.securityToken;
-    if (typeof token !== 'string' || token.length === 0) {
-      throw new Error('CodeArts 换证没有返回新的 access key');
-    }
-    if (typeof next === 'object' && next !== null) {
-      for (const key of ['accessKeyId', 'secretAccessKey', 'securityToken', 'expiresAt', 'domainId', 'userId', 'userName', 'refreshToken']) {
-        if (next[key] !== undefined) credential[key] = next[key];
+    if (typeof hostRefresh === 'function') {
+      // 宿主槽式换证：优先，便于与网关侧 CAS 对齐。
+      try {
+        next = await hostRefresh({});
+      } catch {
+        if (!directReady) relogin();
       }
     }
-    credential.securityToken = token;
-    if (!credential.expiresAt || credential.expiresAt < Date.now()) credential.expiresAt = Date.now() + 60 * 60 * 1000;
+    if (next === undefined && directReady) {
+      // 直连 STS：与 CodeArts 桌面端同款 refresh_token + PKCE + DPoP，不依赖宿主能力。
+      next = await refreshWithDpop({
+        clientId: credential.clientId || credential.oauthContext?.clientId,
+        refreshToken: credential.refreshToken,
+        codeVerifier: credential.oauthContext.pkcePair.codeVerifier,
+        dpopKeyPair: credential.oauthContext.dpopKeyPair,
+        userId: credential.userId,
+        userName: credential.userName,
+        domainId: credential.domainId,
+      });
+    }
+    if (next === undefined) relogin();
+
+    const before = JSON.stringify(credential);
+    if (typeof next === 'string') {
+      if (!next) throw new Error('CodeArts 换证没有返回新的 access key');
+      credential.securityToken = next;
+      if (!credential.expiresAt || credential.expiresAt < Date.now()) {
+        credential.expiresAt = Date.now() + 2 * 60 * 60 * 1000;
+      }
+    } else if (next && typeof next === 'object') {
+      for (const key of ['accessKeyId', 'secretAccessKey', 'securityToken', 'expiresAt', 'domainId', 'userId', 'userName', 'refreshToken']) {
+        if (next[key] !== undefined && next[key] !== '') credential[key] = next[key];
+      }
+      if ('accessKeyId' in next && next.accessKeyId) {
+        // 直连 STS 会轮换 AK/SK 与 refresh_token，必须整组替换（一次性 refresh token）。
+        if (!credential.expiresAt || credential.expiresAt < Date.now()) {
+          credential.expiresAt = Date.now() + 2 * 60 * 60 * 1000;
+        }
+      }
+    } else {
+      throw new Error('CodeArts 换证没有返回新的 access key');
+    }
+
     credential.updatedAt = Date.now();
     credential.needsRelogin = false;
     credential.needsReloginReason = null;
-    if (JSON.stringify(credential) === before && token === credential.accessKeyId) {
-      // Host confirmed the same credential; keep it but refresh the timestamp.
+    if (JSON.stringify(credential) === before) {
+      // 宿主确认凭据未变，仅刷新时间戳。
     }
     const id = credential.id || identityOf(credential);
     const idx = this.accounts.findIndex(a => (a.id || identityOf(a)) === id);

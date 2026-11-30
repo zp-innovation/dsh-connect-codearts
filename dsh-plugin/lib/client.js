@@ -40,6 +40,7 @@ var CATALOG_TTL_MS = 5 * 60 * 1e3;
 var CREDIT_CACHE_TTL_MS = 10 * 60 * 1e3;
 var WELFARE_DAY_OFFSET_MS = 8 * 60 * 60 * 1e3;
 var WELFARE_MIN_GAP_MS = 10 * 60 * 1e3;
+var OAUTH_STATE_TTL_MS = 10 * 60 * 1e3;
 
 // src/client/CodeArtsCard.tsx
 var import_react4 = require("react");
@@ -67,6 +68,9 @@ function AccountPanel(props) {
   const [notice, setNotice] = (0, import_react.useState)();
   const [rawPaste, setRawPaste] = (0, import_react.useState)("");
   const [cookiePaste, setCookiePaste] = (0, import_react.useState)("");
+  const [oauthState, setOauthState] = (0, import_react.useState)("");
+  const [authorizeUrl, setAuthorizeUrl] = (0, import_react.useState)("");
+  const [callbackPaste, setCallbackPaste] = (0, import_react.useState)("");
   const [ak, setAk] = (0, import_react.useState)("");
   const [sk, setSk] = (0, import_react.useState)("");
   const [sts, setSts] = (0, import_react.useState)("");
@@ -357,21 +361,106 @@ function AccountPanel(props) {
       ] }, cand.key)) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsm-codearts-sub", children: "\u672A\u5728\u672C\u673A\u68C0\u6D4B\u5230 CodeArts \u684C\u9762\u7AEF\u6216 ~/.dsh/.codearts-auth.json \u7684\u6709\u6548\u51ED\u636E\u6587\u4EF6\u3002" })
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "dsm-codearts-section", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h4", { className: "dsm-codearts-section-title", children: "\u6D4F\u89C8\u5668 Cookie \u5BFC\u5165" }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "dsm-codearts-sub", children: [
-        "\u652F\u6301 Cookie-Editor / EditThisCookie \u5BFC\u51FA\u7684 JSON \u6570\u7EC4\u3001",
-        "{ cookies: [...] }",
-        "\u3001",
-        "{ name: value }",
-        " \u4EE5\u53CA Netscape cookies.txt\u3002 Cookie \u53EA\u7528\u4E8E\u7F51\u9875\u4FA7\u8EAB\u4EFD\u8BC6\u522B\u4E0E\u67E5\u8BE2\uFF0C\u4E0D\u80FD\u751F\u6210 AK/SK \u7B7E\u540D\uFF0C\u56E0\u6B64\u4E0D\u4F1A\u66FF\u4EE3\u5BF9\u8BDD\u6240\u9700\u7684\u51ED\u636E\u3002"
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h4", { className: "dsm-codearts-section-title", children: "\u7F51\u9875\u767B\u5F55\uFF08OAuth + PKCE + DPoP\uFF09" }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsm-codearts-sub", children: "\u4E0E CodeArts \u684C\u9762\u7AEF\u540C\u4E00\u5957\u6388\u6743\uFF1A\u751F\u6210\u6388\u6743\u94FE\u63A5 \u2192 \u6D4F\u89C8\u5668\u5B8C\u6210\u534E\u4E3A\u4E91\u767B\u5F55 \u2192 \u628A\u5730\u5740\u680F\u91CC\u7684\u5B8C\u6574\u56DE\u8C03\u5730\u5740\u7C98\u56DE\u6765\u6362 AK/SK\u3002 \u6362\u5230\u7684\u51ED\u636E\u81EA\u5E26 PKCE/DPoP\uFF0C\u53EF\u5728\u8FC7\u671F\u524D\u76F4\u8FDE STS \u81EA\u52A8\u7EED\u671F\uFF0C\u65E0\u9700\u5BBF\u4E3B\u80FD\u529B\u3002" }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-row", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+          "button",
+          {
+            type: "button",
+            className: "dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm",
+            disabled: !!busy,
+            onClick: () => runAction("oauthStart", async () => {
+              const res = await apiFetch2("/oauth/start", {
+                method: "POST",
+                body: JSON.stringify({})
+              });
+              setOauthState(res.state);
+              setAuthorizeUrl(res.authorizeUrl);
+              return "\u6388\u6743\u94FE\u63A5\u5DF2\u751F\u6210\uFF0C\u8BF7\u5728\u6D4F\u89C8\u5668\u6253\u5F00\u5E76\u5B8C\u6210\u767B\u5F55";
+            }),
+            children: busy === "oauthStart" ? "\u751F\u6210\u4E2D\u2026" : "\u751F\u6210\u6388\u6743\u94FE\u63A5"
+          }
+        ),
+        authorizeUrl ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+            "button",
+            {
+              type: "button",
+              className: "dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm",
+              onClick: () => {
+                try {
+                  navigator.clipboard?.writeText(authorizeUrl);
+                } catch {
+                }
+              },
+              children: "\u590D\u5236\u94FE\u63A5"
+            }
+          ),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+            "button",
+            {
+              type: "button",
+              className: "dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm",
+              onClick: () => {
+                try {
+                  window.open(authorizeUrl, "_blank", "noopener");
+                } catch {
+                }
+              },
+              children: "\u5728\u6D4F\u89C8\u5668\u6253\u5F00"
+            }
+          )
+        ] }) : null
       ] }),
+      authorizeUrl ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+        "input",
+        {
+          className: "dsm-codearts-input dsm-codearts-code",
+          readOnly: true,
+          value: authorizeUrl,
+          onFocus: (e) => e.currentTarget.select()
+        }
+      ) : null,
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-field", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsm-codearts-field-label", children: "\u7C98\u8D34 Cookie JSON / cookies.txt" }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsm-codearts-field-label", children: "\u7C98\u8D34\u56DE\u8C03\u5730\u5740\uFF08\u542B code=\u2026\uFF09\u6216\u6388\u6743\u7801" }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
           "textarea",
           {
             className: "dsm-codearts-textarea",
-            placeholder: '\u4F8B\u5982 [{"domain":".huaweicloud.com","name":"SessionID","value":"\u2026","path":"/","secure":true}]',
+            placeholder: "http://127.0.0.1:43123/oauth/callback?code=\u2026",
+            value: callbackPaste,
+            onChange: (e) => setCallbackPaste(e.target.value)
+          }
+        ),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "dsm-codearts-row", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+          "button",
+          {
+            type: "button",
+            className: "dsm-codearts-btn dsm-codearts-btn-primary dsm-codearts-btn-sm",
+            disabled: !!busy || !oauthState || !callbackPaste.trim(),
+            onClick: () => runAction("oauthFinish", async () => {
+              const res = await apiFetch2("/oauth/finish", {
+                method: "POST",
+                body: JSON.stringify({ state: oauthState, callbackUrl: callbackPaste.trim() })
+              });
+              onUpdate(res.snapshot);
+              setCallbackPaste("");
+              setAuthorizeUrl("");
+              setOauthState("");
+              return "\u7F51\u9875\u767B\u5F55\u6210\u529F\uFF0C\u51ED\u636E\u5DF2\u4FDD\u5B58\u5E76\u53EF\u81EA\u52A8\u7EED\u671F";
+            }),
+            children: busy === "oauthFinish" ? "\u6362\u53D6\u4E2D\u2026" : "\u5B8C\u6210\u767B\u5F55"
+          }
+        ) })
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-field", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsm-codearts-field-label", children: "\u6216\u8005\uFF1A\u7C98\u8D34\u6D4F\u89C8\u5668 Cookie\uFF0C\u7531\u63D2\u4EF6\u76F4\u63A5\u8D70\u6388\u6743\u94FE\u6362\u53D6\u51ED\u636E" }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+          "textarea",
+          {
+            className: "dsm-codearts-textarea",
+            placeholder: '\u652F\u6301 Cookie-Editor / EditThisCookie \u5BFC\u51FA\u7684 JSON \u6570\u7EC4\u3001{"cookies":[\u2026]} \u6216 Netscape cookies.txt',
             value: cookiePaste,
             onChange: (e) => setCookiePaste(e.target.value)
           }
@@ -382,16 +471,16 @@ function AccountPanel(props) {
             type: "button",
             className: "dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm",
             disabled: !!busy || !cookiePaste.trim(),
-            onClick: () => runAction("importCookies", async () => {
-              const res = await apiFetch2("/accounts/cookies", {
+            onClick: () => runAction("oauthCookies", async () => {
+              const res = await apiFetch2("/oauth/cookies", {
                 method: "POST",
                 body: JSON.stringify({ raw: cookiePaste.trim() })
               });
               onUpdate(res.snapshot);
               setCookiePaste("");
-              return res.message || "\u5DF2\u4FDD\u5B58 " + res.cookieCount + " \u6761 Cookie\uFF08" + res.label + "\uFF09";
+              return "\u5DF2\u7528 Cookie \u6362\u53D6 AK/SK \u51ED\u636E\u5E76\u4FDD\u5B58";
             }),
-            children: busy === "importCookies" ? "\u89E3\u6790\u4E2D\u2026" : "\u89E3\u6790\u5E76\u4FDD\u5B58 Cookie"
+            children: busy === "oauthCookies" ? "\u6362\u53D6\u4E2D\u2026" : "\u7528 Cookie \u6362\u53D6\u51ED\u636E"
           }
         ) })
       ] })

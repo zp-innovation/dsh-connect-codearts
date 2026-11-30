@@ -14,6 +14,24 @@ This directory is additive: the existing Rust/WASM plugin in the repository root
 - Composer credits capsule (`conversation.input.right` / `conversation.composer.dock`) and model tag (`conversation.input.model.label`).
 - Strictly loopback OpenAI-compatible shim (`/plugins/dsh-connect-codearts/shim/v1/models`, `/plugins/dsh-connect-codearts/shim/v1/chat/completions`).
 
+## 网页登录（OAuth + PKCE + DPoP）
+
+与 CodeArts 桌面端同一套授权链，不依赖任何宿主能力：
+
+1. 账号页点「生成授权链接」→ 得到
+   `https://codearts.huaweicloud.com/portal/authorize?theme=2&locale=zh-cn&uri_scheme=codearts&client_id=codearts&port=43123&code_challenge=…&code_challenge_method=SHA-256&ticket_id=…&plugin-name=snap_AIIDE&plugin-version=5.1.0`
+2. 浏览器完成华为云登录，回调会被重定向到 `http://127.0.0.1:43123/oauth/callback?code=…`（即使页面打不开也不影响）
+3. 把浏览器地址栏里的完整回调地址粘回面板 → 「完成登录」
+   - 服务端 `POST https://sts.cn-north-4.myhuaweicloud.com/v1/oauth2/tokens`
+   - `grant_type=authorization_code` + `code_verifier` + `DPoP: ES256 JWT`
+   - 换回 AK/SK/STS/refresh_token，并保存 PKCE/DPoP 上下文
+
+拿到凭据后，续期走 `grant_type=refresh_token` 直连 STS（同样 PKCE+DPoP），
+不再需要宿主提供 `credentialRefreshCapability`；若宿主提供了该能力，仍优先走宿主槽式换证以保持 CAS 对齐。
+
+也可以用「用 Cookie 换取凭据」：插件带着浏览器 Cookie 直接跟随授权链拿到 `code`，
+再走同一套兑换，无需人工粘贴回调。
+
 ## 支持的导入格式
 
 账号页「手动导入 / 添加账号凭据」与「浏览器 Cookie 导入」接受以下格式（自动识别，无需选择）：

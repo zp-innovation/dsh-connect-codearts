@@ -38,3 +38,12 @@ export const WELFARE_DAY_OFFSET_MS = 8 * 60 * 60 * 1000;
 export const WELFARE_MIN_GAP_MS = 10 * 60 * 1000;
 export const WELFARE_MAX_ATTEMPTS = 6;
 export const WELFARE_LEDGER_VERSION = 2;
+
+export const STS_HOST = 'https://sts.cn-north-4.myhuaweicloud.com';
+export const PORTAL_HOST = 'https://codearts.huaweicloud.com/portal';
+export const OAUTH_CLIENT_ID = 'codearts';
+export const OAUTH_PLUGIN_NAME = 'snap_AIIDE';
+export const OAUTH_PLUGIN_VERSION = '5.1.0';
+export const OAUTH_REDIRECT_PATH = '/oauth/callback';
+export const OAUTH_TOKEN_PATH = '/v1/oauth2/tokens';
+export const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;

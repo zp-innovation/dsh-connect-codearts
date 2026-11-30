@@ -902,6 +902,14 @@ var WELFARE_DAY_OFFSET_MS = 8 * 60 * 60 * 1e3;
 var WELFARE_MIN_GAP_MS = 10 * 60 * 1e3;
 var WELFARE_MAX_ATTEMPTS = 6;
 var WELFARE_LEDGER_VERSION = 2;
+var STS_HOST = "https://sts.cn-north-4.myhuaweicloud.com";
+var PORTAL_HOST = "https://codearts.huaweicloud.com/portal";
+var OAUTH_CLIENT_ID = "codearts";
+var OAUTH_PLUGIN_NAME = "snap_AIIDE";
+var OAUTH_PLUGIN_VERSION = "5.1.0";
+var OAUTH_REDIRECT_PATH = "/oauth/callback";
+var OAUTH_TOKEN_PATH = "/v1/oauth2/tokens";
+var OAUTH_STATE_TTL_MS = 10 * 60 * 1e3;
 
 // src/signing.ts
 import { createHash, createHmac } from "node:crypto";
@@ -1004,11 +1012,216 @@ function signRequest(method, url, headers, body, credential, includeHost = false
 }
 
 // src/store.ts
-import { createDecipheriv, createHash as createHash2, randomUUID } from "node:crypto";
+import { createDecipheriv, createHash as createHash3, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
+
+// src/oauth.ts
+import { createHash as createHash2, generateKeyPairSync, randomBytes, sign as cryptoSign } from "node:crypto";
+function base64url(input) {
+  return Buffer.from(input).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+function generatePkcePair() {
+  const codeVerifier = base64url(randomBytes(32));
+  const codeChallenge = base64url(createHash2("sha256").update(codeVerifier).digest());
+  return { codeVerifier, codeChallenge, codeChallengeMethod: "S256" };
+}
+function generateDpopKeyPair() {
+  const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+  return {
+    privateKey: privateKey.export({ format: "pem", type: "pkcs8" }).toString(),
+    publicKey: publicKey.export({ format: "jwk" })
+  };
+}
+function createDpopProof(dpopKeyPair, method, url) {
+  const header = { alg: "ES256", typ: "dpop+jwt", jwk: dpopKeyPair.publicKey };
+  const payload = {
+    htm: method.toUpperCase(),
+    htu: url,
+    iat: Math.floor(Date.now() / 1e3),
+    jti: randomBytes(16).toString("hex")
+  };
+  const signingInput = base64url(JSON.stringify(header)) + "." + base64url(JSON.stringify(payload));
+  const signature = cryptoSign("sha256", Buffer.from(signingInput), {
+    key: dpopKeyPair.privateKey,
+    dsaEncoding: "ieee-p1363"
+  });
+  return signingInput + "." + base64url(signature);
+}
+function buildAuthorizeUrl(options = {}) {
+  const clientId = options.clientId || OAUTH_CLIENT_ID;
+  const params = new URLSearchParams({
+    theme: "2",
+    locale: "zh-cn",
+    uri_scheme: clientId,
+    client_id: clientId,
+    port: String(options.port ?? 43123),
+    code_challenge: options.codeChallenge,
+    code_challenge_method: "SHA-256",
+    ticket_id: options.ticketId,
+    "plugin-name": options.pluginName || OAUTH_PLUGIN_NAME,
+    "plugin-version": options.pluginVersion || OAUTH_PLUGIN_VERSION
+  });
+  return (options.portalHost || PORTAL_HOST) + "/authorize?" + params.toString();
+}
+function parseExpiryMs(value) {
+  if (!value) return 0;
+  const parsed = Date.parse(String(value));
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+function tokenToCredential(json3, context = {}) {
+  const cred = json3?.credentials ?? {};
+  const accessKeyId = String(cred.access_key_id ?? cred.AccessKeyID ?? "").trim();
+  const secretAccessKey = String(cred.secret_access_key ?? cred.SecretAccessKey ?? "").trim();
+  const securityToken = String(cred.security_token ?? cred.SecurityToken ?? "").trim();
+  if (!accessKeyId || !secretAccessKey) {
+    throw new Error("CodeArts \u4EE4\u724C\u54CD\u5E94\u7F3A\u5C11 AK/SK\uFF1A" + JSON.stringify(Object.keys(cred || {})));
+  }
+  return {
+    accessKeyId,
+    secretAccessKey,
+    securityToken,
+    expiresAt: parseExpiryMs(cred.expiration) || Date.now() + 2 * 60 * 60 * 1e3,
+    refreshToken: String(json3?.refresh_token ?? json3?.RefreshToken ?? context.refreshToken ?? ""),
+    userId: String(json3?.user_id ?? context.userId ?? ""),
+    userName: String(json3?.user_name ?? context.userName ?? ""),
+    domainId: String(json3?.domain_id ?? context.domainId ?? ""),
+    clientId: context.clientId || OAUTH_CLIENT_ID,
+    loginType: "oauth-web"
+  };
+}
+async function postToken(params) {
+  const url = STS_HOST + OAUTH_TOKEN_PATH;
+  let lastError;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      const response = await fetch(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          DPoP: createDpopProof(params.dpopKeyPair, "POST", url)
+        },
+        body: new URLSearchParams(params.body).toString()
+      });
+      const text = await response.text();
+      if (!response.ok) {
+        const permanent = response.status === 400 || response.status === 401 || response.status === 403;
+        lastError = new Error("CodeArts \u4EE4\u724C\u63A5\u53E3\u8FD4\u56DE HTTP " + response.status + "\uFF1A" + text.slice(0, 300));
+        lastError.permanent = permanent;
+        if (permanent) throw lastError;
+        continue;
+      }
+      try {
+        return JSON.parse(text);
+      } catch {
+        throw new Error("CodeArts \u4EE4\u724C\u63A5\u53E3\u8FD4\u56DE\u975E JSON\uFF1A" + text.slice(0, 200));
+      }
+    } catch (error) {
+      lastError = error;
+      if (error?.permanent) throw error;
+      if (attempt === 2) break;
+      await new Promise((resolve2) => setTimeout(resolve2, 250 * (attempt + 1)));
+    }
+  }
+  throw lastError || new Error("CodeArts \u4EE4\u724C\u63A5\u53E3\u8BF7\u6C42\u5931\u8D25");
+}
+async function exchangeAuthorizationCode(options) {
+  const json3 = await postToken({
+    dpopKeyPair: options.dpopKeyPair,
+    body: {
+      client_id: options.clientId || OAUTH_CLIENT_ID,
+      code: options.code,
+      code_verifier: options.codeVerifier,
+      grant_type: "authorization_code",
+      redirect_uri: options.redirectUri || "http://127.0.0.1:" + (options.port ?? 43123) + OAUTH_REDIRECT_PATH
+    }
+  });
+  return tokenToCredential(json3, {
+    clientId: options.clientId || OAUTH_CLIENT_ID,
+    refreshToken: ""
+  });
+}
+async function refreshWithDpop(options) {
+  const json3 = await postToken({
+    dpopKeyPair: options.dpopKeyPair,
+    body: {
+      client_id: options.clientId || OAUTH_CLIENT_ID,
+      code_verifier: options.codeVerifier,
+      grant_type: "refresh_token",
+      refresh_token: options.refreshToken
+    }
+  });
+  return tokenToCredential(json3, {
+    clientId: options.clientId || OAUTH_CLIENT_ID,
+    refreshToken: options.refreshToken,
+    userId: options.userId,
+    userName: options.userName,
+    domainId: options.domainId
+  });
+}
+function extractCodeFromCallback(input) {
+  const raw = String(input ?? "").trim();
+  if (!raw) throw new Error("\u56DE\u8C03\u5730\u5740\u4E3A\u7A7A");
+  if (!/^https?:\/\//i.test(raw) && !raw.includes("code=")) {
+    if (/^[A-Za-z0-9._~-]{8,}$/.test(raw)) return raw;
+    throw new Error("\u672A\u8BC6\u522B\u5230\u6388\u6743\u7801\uFF1A\u8BF7\u7C98\u8D34\u6D4F\u89C8\u5668\u5730\u5740\u680F\u91CC\u7684\u5B8C\u6574\u56DE\u8C03\u5730\u5740");
+  }
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new Error("\u56DE\u8C03\u5730\u5740\u4E0D\u662F\u5408\u6CD5 URL");
+  }
+  const code = url.searchParams.get("code");
+  if (!code) {
+    const error = url.searchParams.get("error");
+    if (error) throw new Error("CodeArts \u6388\u6743\u88AB\u62D2\u7EDD\uFF1A" + error + " " + (url.searchParams.get("error_description") ?? ""));
+    throw new Error("\u56DE\u8C03\u5730\u5740\u91CC\u6CA1\u6709 code \u53C2\u6570");
+  }
+  return code;
+}
+function cookieHeaderOf(cookies) {
+  return cookies.map((cookie) => cookie.name + "=" + cookie.value).join("; ");
+}
+async function authorizeWithCookies(options) {
+  const authorizeUrl = buildAuthorizeUrl({
+    codeChallenge: options.codeChallenge,
+    ticketId: options.ticketId,
+    port: options.port ?? 43123,
+    clientId: options.clientId,
+    portalHost: options.portalHost,
+    pluginName: options.pluginName,
+    pluginVersion: options.pluginVersion
+  });
+  const cookieHeader = cookieHeaderOf(options.cookies);
+  let current = authorizeUrl;
+  for (let hop = 0; hop < 10; hop += 1) {
+    const response = await fetch(current, {
+      method: "GET",
+      redirect: "manual",
+      headers: {
+        Cookie: cookieHeader,
+        Accept: "text/html,application/json;q=0.9",
+        "User-Agent": "CodeArts-DSH-OAuth/1.0"
+      }
+    });
+    const location = response.headers.get("location");
+    if (!location) {
+      const body = (await response.text().catch(() => "")).slice(0, 200);
+      throw new Error("CodeArts \u6388\u6743\u9875\u672A\u8DF3\u8F6C\uFF08HTTP " + response.status + "\uFF09\uFF1ACookie \u53EF\u80FD\u5DF2\u5931\u6548" + (body ? "\uFF1A" + body : ""));
+    }
+    const next = new URL(location, current).toString();
+    if (next.includes("code=") || next.includes("error=")) {
+      return { authorizeUrl, callbackUrl: next, code: extractCodeFromCallback(next) };
+    }
+    current = next;
+  }
+  throw new Error("CodeArts \u6388\u6743\u94FE\u8DF3\u8F6C\u6B21\u6570\u8FC7\u591A\uFF0CCookie \u53EF\u80FD\u5DF2\u5931\u6548");
+}
+
+// src/store.ts
 function safeErrorMessage(error) {
   const raw = error instanceof Error ? error.message : String(error ?? "unknown error");
   return raw.replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, "[redacted-jwt]").replace(/(\b(?:token|access_token|refresh_token|accessToken|refreshToken|secretAccessKey|secretKey|authorization)\s*[:=]\s*)["']?[^\s"',}]+["']?/gi, "$1[redacted]");
@@ -1183,7 +1396,7 @@ function normalizeCookieSession(input, meta = {}) {
   const identity = cookieIdentityOf(cookies);
   const label = identity.maskedUser || identity.userName || identity.maskedPhone || "\u7F51\u9875\u4F1A\u8BDD";
   const seed = identity.sessionId || identity.userId || identity.domainId || JSON.stringify(cookies.map((c) => c.name));
-  const id = "codearts-web-" + createHash2("sha256").update(seed).digest("hex").slice(0, 12);
+  const id = "codearts-web-" + createHash3("sha256").update(seed).digest("hex").slice(0, 12);
   return {
     id,
     accessKeyId: "",
@@ -1365,7 +1578,7 @@ function codeArtsDesktopUserDataDirs() {
 }
 function desktopEncCandidatePaths() {
   const knownKeys = ["authSession:cn-north-4", "authSession:default"];
-  const preferredHashes = knownKeys.map((k) => createHash2("sha256").update(k).digest("hex") + ".enc");
+  const preferredHashes = knownKeys.map((k) => createHash3("sha256").update(k).digest("hex") + ".enc");
   const results = [];
   for (const userDataDir of codeArtsDesktopUserDataDirs()) {
     const secretDir = join(userDataDir, "secretStorage");
@@ -1625,36 +1838,60 @@ var CodeArtsCredentialStore = class {
   async refresh() {
     const credential = this.get();
     if (!credential) throw new Error("CodeArts \u8D26\u53F7\u7F3A\u5C11\u53EF\u7528\u7684\u4E34\u65F6\u51ED\u636E\uFF0C\u8BF7\u91CD\u65B0\u767B\u5F55");
-    const relogin = () => {
+    const relogin = (reason) => {
       credential.needsRelogin = true;
-      credential.needsReloginReason = "CodeArts \u51ED\u636E\u7F3A\u5C11 refresh token \u6216 OAuth \u4E0A\u4E0B\u6587\uFF08PKCE/DPoP\uFF09\uFF0C\u65E0\u6CD5\u7EED\u671F\uFF0C\u8BF7\u91CD\u65B0\u767B\u5F55";
+      credential.needsReloginReason = reason || "CodeArts \u51ED\u636E\u7F3A\u5C11 refresh token \u6216 OAuth \u4E0A\u4E0B\u6587\uFF08PKCE/DPoP\uFF09\uFF0C\u65E0\u6CD5\u7EED\u671F\uFF0C\u8BF7\u91CD\u65B0\u767B\u5F55";
       this.persistAll();
       throw new Error(credential.needsReloginReason);
     };
     if (!this.canRefresh(credential)) relogin();
-    if (typeof globalThis.__codeartsHostCredentialRefresh !== "function") relogin();
-    const before = JSON.stringify(credential);
+    const hostRefresh = globalThis.__codeartsHostCredentialRefresh;
+    const directReady = Boolean(
+      credential.refreshToken && credential.oauthContext?.pkcePair?.codeVerifier && credential.oauthContext?.dpopKeyPair?.privateKey
+    );
     let next;
-    try {
-      next = await globalThis.__codeartsHostCredentialRefresh({});
-    } catch {
-      relogin();
-    }
-    const token = typeof next === "string" ? next : next?.accessKeyId || next?.securityToken;
-    if (typeof token !== "string" || token.length === 0) {
-      throw new Error("CodeArts \u6362\u8BC1\u6CA1\u6709\u8FD4\u56DE\u65B0\u7684 access key");
-    }
-    if (typeof next === "object" && next !== null) {
-      for (const key of ["accessKeyId", "secretAccessKey", "securityToken", "expiresAt", "domainId", "userId", "userName", "refreshToken"]) {
-        if (next[key] !== void 0) credential[key] = next[key];
+    if (typeof hostRefresh === "function") {
+      try {
+        next = await hostRefresh({});
+      } catch {
+        if (!directReady) relogin();
       }
     }
-    credential.securityToken = token;
-    if (!credential.expiresAt || credential.expiresAt < Date.now()) credential.expiresAt = Date.now() + 60 * 60 * 1e3;
+    if (next === void 0 && directReady) {
+      next = await refreshWithDpop({
+        clientId: credential.clientId || credential.oauthContext?.clientId,
+        refreshToken: credential.refreshToken,
+        codeVerifier: credential.oauthContext.pkcePair.codeVerifier,
+        dpopKeyPair: credential.oauthContext.dpopKeyPair,
+        userId: credential.userId,
+        userName: credential.userName,
+        domainId: credential.domainId
+      });
+    }
+    if (next === void 0) relogin();
+    const before = JSON.stringify(credential);
+    if (typeof next === "string") {
+      if (!next) throw new Error("CodeArts \u6362\u8BC1\u6CA1\u6709\u8FD4\u56DE\u65B0\u7684 access key");
+      credential.securityToken = next;
+      if (!credential.expiresAt || credential.expiresAt < Date.now()) {
+        credential.expiresAt = Date.now() + 2 * 60 * 60 * 1e3;
+      }
+    } else if (next && typeof next === "object") {
+      for (const key of ["accessKeyId", "secretAccessKey", "securityToken", "expiresAt", "domainId", "userId", "userName", "refreshToken"]) {
+        if (next[key] !== void 0 && next[key] !== "") credential[key] = next[key];
+      }
+      if ("accessKeyId" in next && next.accessKeyId) {
+        if (!credential.expiresAt || credential.expiresAt < Date.now()) {
+          credential.expiresAt = Date.now() + 2 * 60 * 60 * 1e3;
+        }
+      }
+    } else {
+      throw new Error("CodeArts \u6362\u8BC1\u6CA1\u6709\u8FD4\u56DE\u65B0\u7684 access key");
+    }
     credential.updatedAt = Date.now();
     credential.needsRelogin = false;
     credential.needsReloginReason = null;
-    if (JSON.stringify(credential) === before && token === credential.accessKeyId) {
+    if (JSON.stringify(credential) === before) {
     }
     const id = credential.id || identityOf(credential);
     const idx = this.accounts.findIndex((a) => (a.id || identityOf(a)) === id);
@@ -2604,6 +2841,7 @@ var CodeArtsUpstreamClient = class {
 };
 
 // src/index.ts
+import { randomBytes as randomBytes2 } from "node:crypto";
 var Config = Schema.object({
   enabled: Schema.boolean().default(true).description("Enable the CodeArts provider route").volatile(),
   baseUrl: Schema.string().default(BASE_URL).description("CodeArts gateway base URL").volatile(),
@@ -2789,6 +3027,13 @@ function apply(ctx, initialConfig) {
       poolFailoverEnabled: live.poolFailoverEnabled === true
     };
   };
+  const pendingOAuth = /* @__PURE__ */ new Map();
+  const pruneOAuthState = () => {
+    const now = Date.now();
+    for (const [key, value] of pendingOAuth.entries()) {
+      if (now - value.createdAt > OAUTH_STATE_TTL_MS) pendingOAuth.delete(key);
+    }
+  };
   const adapter = new CodeArtsAdapter(client, {
     stripHarnessIdentity: config.stripHarnessIdentity,
     getPreferences
@@ -2866,6 +3111,27 @@ function apply(ctx, initialConfig) {
     });
   }
   disposers.push(() => disposeHandle(discoveryHandle));
+  const saveOAuthCredential = async (tokenFields, pkce, dpopKeyPair, extra2 = {}) => {
+    const saved = store.set({
+      ...tokenFields,
+      oauthContext: {
+        pkcePair: { codeVerifier: pkce.codeVerifier, codeChallenge: pkce.codeChallenge, codeChallengeMethod: pkce.codeChallengeMethod },
+        dpopKeyPair,
+        clientId: tokenFields.clientId || OAUTH_CLIENT_ID,
+        ...extra2.port ? { redirectPort: extra2.port } : {}
+      },
+      source: "oauth-web"
+    }, { source: "oauth-web" });
+    client.clearUsageCache();
+    try {
+      await client.refreshModels(true);
+      adapter.setModels(client.models);
+    } catch {
+    }
+    refreshModelDiscovery();
+    logInfo("oauth credential saved:", saved.identity);
+    return saved;
+  };
   const buildSnapshot = async (options = {}) => {
     const live = readLiveConfig();
     const caps = capabilitiesFromConfig(live);
@@ -3036,6 +3302,78 @@ function apply(ctx, initialConfig) {
           refreshModelDiscovery();
           logInfo("account imported:", saved.identity);
           return { ok: true, credential: saved, snapshot: await buildSnapshot({ detail: true, refresh: true }) };
+        })],
+        [ROUTE_PREFIX + "/oauth/start", jsonHandler(async (req) => {
+          const body = await readBody(req);
+          pruneOAuthState();
+          const port = Number(body.port) > 0 ? Number(body.port) : 43123;
+          const pkce = generatePkcePair();
+          const dpopKeyPair = generateDpopKeyPair();
+          const ticketId = randomBytes2(32).toString("hex");
+          const state = randomBytes2(12).toString("hex");
+          pendingOAuth.set(state, { pkce, dpopKeyPair, ticketId, port, createdAt: Date.now() });
+          const authorizeUrl = buildAuthorizeUrl({
+            codeChallenge: pkce.codeChallenge,
+            ticketId,
+            port,
+            clientId: OAUTH_CLIENT_ID
+          });
+          logInfo("oauth authorize url generated:", state);
+          return {
+            state,
+            port,
+            authorizeUrl,
+            expiresAt: Date.now() + OAUTH_STATE_TTL_MS,
+            hint: "\u5728\u6D4F\u89C8\u5668\u6253\u5F00\u6388\u6743\u94FE\u63A5\u5B8C\u6210\u767B\u5F55\uFF0C\u7136\u540E\u7C98\u8D34\u5730\u5740\u680F\u91CC\u7684\u5B8C\u6574\u56DE\u8C03\u5730\u5740\uFF08\u542B code=\u2026\uFF09"
+          };
+        })],
+        [ROUTE_PREFIX + "/oauth/finish", jsonHandler(async (req) => {
+          const body = await readBody(req);
+          pruneOAuthState();
+          const state = String(body.state || "");
+          const pending = pendingOAuth.get(state);
+          if (!pending) throw new Error("\u6388\u6743\u4F1A\u8BDD\u5DF2\u8FC7\u671F\u6216\u4E0D\u5B58\u5728\uFF0C\u8BF7\u91CD\u65B0\u751F\u6210\u6388\u6743\u94FE\u63A5");
+          const code = extractCodeFromCallback(body.callbackUrl ?? body.code ?? body.raw ?? "");
+          const tokenFields = await exchangeAuthorizationCode({
+            code,
+            codeVerifier: pending.pkce.codeVerifier,
+            dpopKeyPair: pending.dpopKeyPair,
+            port: pending.port,
+            clientId: OAUTH_CLIENT_ID
+          });
+          pendingOAuth.delete(state);
+          const saved = await saveOAuthCredential(tokenFields, pending.pkce, pending.dpopKeyPair, { port: pending.port });
+          return { ok: true, credential: saved, snapshot: await buildSnapshot({ detail: true, refresh: true }) };
+        })],
+        [ROUTE_PREFIX + "/oauth/cookies", jsonHandler(async (req) => {
+          const body = await readBody(req);
+          const cookies = parseCookieExport(body.cookies ?? body.raw ?? body.text ?? body);
+          const pkce = generatePkcePair();
+          const dpopKeyPair = generateDpopKeyPair();
+          const ticketId = randomBytes2(32).toString("hex");
+          const port = Number(body.port) > 0 ? Number(body.port) : 43123;
+          const authorized = await authorizeWithCookies({
+            cookies,
+            pkce,
+            codeChallenge: pkce.codeChallenge,
+            ticketId,
+            port,
+            clientId: OAUTH_CLIENT_ID
+          });
+          const tokenFields = await exchangeAuthorizationCode({
+            code: authorized.code,
+            codeVerifier: pkce.codeVerifier,
+            dpopKeyPair,
+            port,
+            clientId: OAUTH_CLIENT_ID
+          });
+          const saved = await saveOAuthCredential(tokenFields, pkce, dpopKeyPair, { port });
+          return {
+            ok: true,
+            credential: saved,
+            callbackUrl: authorized.callbackUrl,
+            snapshot: await buildSnapshot({ detail: true, refresh: true })
+          };
         })],
         [ROUTE_PREFIX + "/accounts/cookies", jsonHandler(async (req) => {
           const body = await readBody(req);
@@ -3235,9 +3573,15 @@ export {
   CodeArtsUpstreamClient,
   Config,
   apply,
+  buildAuthorizeUrl,
   buildUpstreamPayload,
   canonicalQueryOf,
   canonicalUriOf,
+  createDpopProof,
+  exchangeAuthorizationCode,
+  extractCodeFromCallback,
+  generateDpopKeyPair,
+  generatePkcePair,
   hostIsLoopback,
   inject,
   name,
@@ -3247,5 +3591,6 @@ export {
   parseCookieExport,
   redactCredential,
   safeErrorMessage,
-  signRequest
+  signRequest,
+  tokenToCredential
 };
