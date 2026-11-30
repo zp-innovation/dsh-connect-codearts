@@ -11,8 +11,6 @@ export interface CodeArtsPublicAccount {
   expiresAt?: number;
   expired?: boolean;
   canRefresh: boolean;
-  hasWebCookies?: boolean;
-  cookieCount?: number;
   needsRelogin: boolean;
   needsReloginReason?: string | null;
   updatedAt?: number;

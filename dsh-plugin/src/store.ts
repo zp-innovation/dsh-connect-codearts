@@ -50,7 +50,6 @@ export function tokenTail(value) {
 
 export function identityOf(credential) {
   const row = credential ?? {};
-  if (row.id && typeof row.id === 'string' && row.id.startsWith('codearts-web-')) return row.id;
   const domain = String(row.domainId ?? row.domain_id ?? '').trim();
   const user = String(row.userId ?? row.user_id ?? '').trim();
   if (domain || user) {
@@ -91,143 +90,10 @@ export function redactCredential(credential) {
     hasSecurityToken: Boolean(credential.securityToken),
     hasRefreshToken: Boolean(credential.refreshToken),
     hasDpop: Boolean(credential.oauthContext?.dpopKeyPair || credential.dpopPrivateKey),
-    hasWebCookies: Array.isArray(credential.webCookies) && credential.webCookies.length > 0,
-    cookieCount: Array.isArray(credential.webCookies) ? credential.webCookies.length : 0,
     canRefresh: Boolean(credential.refreshToken && credential.oauthContext?.pkcePair?.codeVerifier),
     needsRelogin: Boolean(credential.needsRelogin),
     needsReloginReason: credential.needsReloginReason ?? null,
     updatedAt: credential.updatedAt ?? null,
-  };
-}
-
-const COOKIE_IDENTITY_NAMES = {
-  maskedUser: ['masked_user', 'maskeduser'],
-  maskedPhone: ['masked_phone', 'maskedphone'],
-  sessionId: ['SessionID', 'sessionid', 'session_id', 'cftk', 'hwssosec'],
-  userName: ['user_name', 'username', 'login_name', 'loginname'],
-  userId: ['user_id', 'userid', 'hw_user_id'],
-  domainId: ['domain_id', 'domainid', 'hw_domain_id'],
-};
-
-function isCookieRow(value) {
-  return Boolean(
-    value && typeof value === 'object' &&
-    typeof value.name === 'string' && value.name.trim() !== '' &&
-    typeof value.value === 'string' &&
-    (typeof value.domain === 'string' || typeof value.hostOnly === 'boolean' || typeof value.path === 'string' || typeof value.expirationDate === 'number'),
-  );
-}
-
-/**
- * 解析浏览器 Cookie 导出（Cookie-Editor / EditThisCookie / Playwright storageState）。
- * 支持：数组、{ cookies: [...] }、{ name: value } 纯对象、Netscape cookies.txt 文本。
- */
-export function parseCookieExport(input) {
-  let payload = input;
-  if (typeof payload === 'string') {
-    const text = payload.trim();
-    if (!text) throw new Error('Cookie 导入内容为空');
-    try {
-      payload = JSON.parse(text);
-    } catch {
-      payload = parseNetscapeCookies(text);
-      if (!payload.length) throw new Error('Cookie JSON 解析失败：既不是合法 JSON，也不是 Netscape cookies.txt');
-    }
-  }
-  let rows = [];
-  if (Array.isArray(payload)) rows = payload;
-  else if (payload && Array.isArray(payload.cookies)) rows = payload.cookies;
-  else if (payload && typeof payload === 'object') {
-    const flat = payload.name && payload.value ? [payload] : Object.entries(payload).map(([name, value]) => ({ name, value }));
-    rows = flat;
-  }
-  const cookies = rows.filter(isCookieRow).map(row => {
-    const out = {
-      name: String(row.name),
-      value: String(row.value ?? ''),
-      domain: String(row.domain ?? ''),
-      path: String(row.path ?? '/'),
-    };
-    if (row.secure === true) out.secure = true;
-    if (row.httpOnly === true) out.httpOnly = true;
-    if (typeof row.expirationDate === 'number' && Number.isFinite(row.expirationDate)) out.expirationDate = row.expirationDate;
-    return out;
-  });
-  if (cookies.length === 0) {
-    throw new Error('未识别到 Cookie：请粘贴 Cookie-Editor / EditThisCookie 导出的 JSON 数组');
-  }
-  return cookies;
-}
-
-function parseNetscapeCookies(text) {
-  const out = [];
-  for (const line of text.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith('#')) continue;
-    const parts = trimmed.split(/\t/);
-    if (parts.length < 7) continue;
-    const [domain, , cookiePath, secure, expiry, name, value] = parts;
-    out.push({
-      domain: String(domain).replace(/^#HttpOnly_/, ''),
-      path: cookiePath || '/',
-      secure: String(secure).toUpperCase() === 'TRUE',
-      expirationDate: Number(expiry) > 0 ? Number(expiry) : undefined,
-      name,
-      value,
-    });
-  }
-  return out;
-}
-
-function cookieValueOf(cookies, names) {
-  for (const name of names) {
-    const hit = cookies.find(c => c.name.toLowerCase() === String(name).toLowerCase() && c.value !== '');
-    if (hit) return hit.value;
-  }
-  return '';
-}
-
-function cookieIdentityOf(cookies) {
-  return {
-    maskedUser: cookieValueOf(cookies, COOKIE_IDENTITY_NAMES.maskedUser),
-    maskedPhone: cookieValueOf(cookies, COOKIE_IDENTITY_NAMES.maskedPhone),
-    sessionId: cookieValueOf(cookies, COOKIE_IDENTITY_NAMES.sessionId),
-    userName: cookieValueOf(cookies, COOKIE_IDENTITY_NAMES.userName),
-    userId: cookieValueOf(cookies, COOKIE_IDENTITY_NAMES.userId),
-    domainId: cookieValueOf(cookies, COOKIE_IDENTITY_NAMES.domainId),
-  };
-}
-
-/**
- * 把浏览器 Cookie 导出转换成账号记录。
- * 明确边界：Cookie 只能证明「网页已登录」，不能生成 SDK-HMAC-SHA256 签名所需的 AK/SK，
- * 因此该记录只用于网页侧查询与身份识别，对话仍必须走桌面端 secretStorage 或 AK/SK。
- */
-export function normalizeCookieSession(input, meta = {}) {
-  const cookies = parseCookieExport(input);
-  const identity = cookieIdentityOf(cookies);
-  const label = identity.maskedUser || identity.userName || identity.maskedPhone || '网页会话';
-  const seed = identity.sessionId || identity.userId || identity.domainId || JSON.stringify(cookies.map(c => c.name));
-  const id = 'codearts-web-' + createHash('sha256').update(seed).digest('hex').slice(0, 12);
-  return {
-    id,
-    accessKeyId: '',
-    secretAccessKey: '',
-    securityToken: '',
-    refreshToken: '',
-    expiresAt: 0,
-    domainId: identity.domainId,
-    userId: identity.userId,
-    userName: label,
-    loginType: 'web-cookie',
-    clientId: '',
-    oauthContext: null,
-    webCookies: cookies,
-    source: meta.source || 'cookie',
-    needsRelogin: false,
-    needsReloginReason: null,
-    createdAt: Date.now(),
-    updatedAt: Date.now(),
   };
 }
 
@@ -499,8 +365,6 @@ export class CodeArtsCredentialStore {
         expiresAt: expiresAt || undefined,
         expired: Boolean(expiresAt && expiresAt <= Date.now()),
         canRefresh: Boolean(acc.refreshToken && acc.oauthContext?.pkcePair?.codeVerifier),
-        hasWebCookies: Array.isArray(acc.webCookies) && acc.webCookies.length > 0,
-        cookieCount: Array.isArray(acc.webCookies) ? acc.webCookies.length : 0,
         needsRelogin: Boolean(acc.needsRelogin),
         needsReloginReason: acc.needsReloginReason ?? null,
         updatedAt: acc.updatedAt || undefined,
@@ -524,31 +388,6 @@ export class CodeArtsCredentialStore {
     this.current = credential;
     this.persistAll();
     return redactCredential(credential);
-  }
-
-  /**
-   * 保存浏览器 Cookie 网页会话。与 AK/SK 账号分开存放，绝不冒充可签名账号。
-   */
-  setCookies(input, meta = {}) {
-    const cookieSession = normalizeCookieSession(input, meta);
-    const existing = this.accounts.findIndex(a => (a.id || identityOf(a)) === cookieSession.id);
-    if (existing >= 0) {
-      cookieSession.createdAt = this.accounts[existing].createdAt || cookieSession.createdAt;
-      this.accounts[existing] = cookieSession;
-    } else {
-      this.accounts.push(cookieSession);
-    }
-    this.persistAll();
-    return {
-      ok: true,
-      kind: 'web-cookie',
-      identity: cookieSession.id,
-      label: cookieSession.userName,
-      cookieCount: cookieSession.webCookies.length,
-      cookieNames: cookieSession.webCookies.map(c => c.name),
-      signingReady: false,
-      message: '已保存网页 Cookie 会话（仅用于身份与网页侧查询；对话仍需 AK/SK 或桌面端凭据）',
-    };
   }
 
   selectAccount(id) {

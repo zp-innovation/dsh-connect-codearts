@@ -10,7 +10,7 @@ import {
   ROUTE_PREFIX,
 } from './constants.js';
 import { logInfo, readFailures, readLogs, recordFailure } from './logger.js';
-import { CodeArtsCredentialStore, displayNameOf, identityOf, parseCookieExport, safeErrorMessage } from './store.js';
+import { CodeArtsCredentialStore, displayNameOf, identityOf, safeErrorMessage } from './store.js';
 import { CodeArtsUpstreamClient } from './upstream.js';
 
 export const Config = z.object({
@@ -462,28 +462,12 @@ export function apply(ctx, initialConfig) {
         [ROUTE_PREFIX + '/accounts/import', jsonHandler(async req => {
           const body = await readBody(req);
           const input = body.raw ?? body.text ?? body;
-          const isCookieExport = (Array.isArray(input) && input.length > 0)
-            || Boolean(input && typeof input === 'object' && Array.isArray(input.cookies));
-          if (isCookieExport) {
-            const saved = store.setCookies(input);
-            refreshModelDiscovery();
-            logInfo('web cookie session saved via import:', saved.identity, saved.cookieCount);
-            return { ...saved, snapshot: await buildSnapshot({ detail: true }) };
-          }
           const saved = store.set(input, { source: 'manual' });
           client.clearUsageCache(saved.identity);
           try { await client.refreshModels(true); adapter.setModels(client.models); } catch {}
           refreshModelDiscovery();
           logInfo('account imported:', saved.identity);
           return { ok: true, credential: saved, snapshot: await buildSnapshot({ detail: true, refresh: true }) };
-        })],
-        [ROUTE_PREFIX + '/accounts/cookies', jsonHandler(async req => {
-          const body = await readBody(req);
-          const payload = body.cookies ?? body.raw ?? body.text ?? body;
-          const saved = store.setCookies(payload);
-          refreshModelDiscovery();
-          logInfo('web cookie session saved:', saved.identity, saved.cookieCount);
-          return { ...saved, snapshot: await buildSnapshot({ detail: true }) };
         })],
         [ROUTE_PREFIX + '/accounts/desktop', jsonHandler(async req => {
           const body = await readBody(req);
@@ -676,5 +660,5 @@ export function apply(ctx, initialConfig) {
 
 export { buildUpstreamPayload, CodeArtsAdapter, hostIsLoopback, originIsLoopback } from './adapter.js';
 export { canonicalQueryOf, canonicalUriOf, signRequest } from './signing.js';
-export { CodeArtsCredentialStore, normalizeCredential, normalizeCookieSession, parseCookieExport, redactCredential, safeErrorMessage } from './store.js';
+export { CodeArtsCredentialStore, normalizeCredential, redactCredential, safeErrorMessage } from './store.js';
 export { CodeArtsUpstreamClient } from './upstream.js';

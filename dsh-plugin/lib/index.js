@@ -1047,7 +1047,6 @@ function tokenTail(value) {
 }
 function identityOf(credential) {
   const row = credential ?? {};
-  if (row.id && typeof row.id === "string" && row.id.startsWith("codearts-web-")) return row.id;
   const domain = String(row.domainId ?? row.domain_id ?? "").trim();
   const user = String(row.userId ?? row.user_id ?? "").trim();
   if (domain || user) {
@@ -1085,124 +1084,10 @@ function redactCredential(credential) {
     hasSecurityToken: Boolean(credential.securityToken),
     hasRefreshToken: Boolean(credential.refreshToken),
     hasDpop: Boolean(credential.oauthContext?.dpopKeyPair || credential.dpopPrivateKey),
-    hasWebCookies: Array.isArray(credential.webCookies) && credential.webCookies.length > 0,
-    cookieCount: Array.isArray(credential.webCookies) ? credential.webCookies.length : 0,
     canRefresh: Boolean(credential.refreshToken && credential.oauthContext?.pkcePair?.codeVerifier),
     needsRelogin: Boolean(credential.needsRelogin),
     needsReloginReason: credential.needsReloginReason ?? null,
     updatedAt: credential.updatedAt ?? null
-  };
-}
-var COOKIE_IDENTITY_NAMES = {
-  maskedUser: ["masked_user", "maskeduser"],
-  maskedPhone: ["masked_phone", "maskedphone"],
-  sessionId: ["SessionID", "sessionid", "session_id", "cftk", "hwssosec"],
-  userName: ["user_name", "username", "login_name", "loginname"],
-  userId: ["user_id", "userid", "hw_user_id"],
-  domainId: ["domain_id", "domainid", "hw_domain_id"]
-};
-function isCookieRow(value) {
-  return Boolean(
-    value && typeof value === "object" && typeof value.name === "string" && value.name.trim() !== "" && typeof value.value === "string" && (typeof value.domain === "string" || typeof value.hostOnly === "boolean" || typeof value.path === "string" || typeof value.expirationDate === "number")
-  );
-}
-function parseCookieExport(input) {
-  let payload = input;
-  if (typeof payload === "string") {
-    const text = payload.trim();
-    if (!text) throw new Error("Cookie \u5BFC\u5165\u5185\u5BB9\u4E3A\u7A7A");
-    try {
-      payload = JSON.parse(text);
-    } catch {
-      payload = parseNetscapeCookies(text);
-      if (!payload.length) throw new Error("Cookie JSON \u89E3\u6790\u5931\u8D25\uFF1A\u65E2\u4E0D\u662F\u5408\u6CD5 JSON\uFF0C\u4E5F\u4E0D\u662F Netscape cookies.txt");
-    }
-  }
-  let rows = [];
-  if (Array.isArray(payload)) rows = payload;
-  else if (payload && Array.isArray(payload.cookies)) rows = payload.cookies;
-  else if (payload && typeof payload === "object") {
-    const flat = payload.name && payload.value ? [payload] : Object.entries(payload).map(([name2, value]) => ({ name: name2, value }));
-    rows = flat;
-  }
-  const cookies = rows.filter(isCookieRow).map((row) => {
-    const out = {
-      name: String(row.name),
-      value: String(row.value ?? ""),
-      domain: String(row.domain ?? ""),
-      path: String(row.path ?? "/")
-    };
-    if (row.secure === true) out.secure = true;
-    if (row.httpOnly === true) out.httpOnly = true;
-    if (typeof row.expirationDate === "number" && Number.isFinite(row.expirationDate)) out.expirationDate = row.expirationDate;
-    return out;
-  });
-  if (cookies.length === 0) {
-    throw new Error("\u672A\u8BC6\u522B\u5230 Cookie\uFF1A\u8BF7\u7C98\u8D34 Cookie-Editor / EditThisCookie \u5BFC\u51FA\u7684 JSON \u6570\u7EC4");
-  }
-  return cookies;
-}
-function parseNetscapeCookies(text) {
-  const out = [];
-  for (const line of text.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith("#")) continue;
-    const parts = trimmed.split(/\t/);
-    if (parts.length < 7) continue;
-    const [domain, , cookiePath, secure, expiry, name2, value] = parts;
-    out.push({
-      domain: String(domain).replace(/^#HttpOnly_/, ""),
-      path: cookiePath || "/",
-      secure: String(secure).toUpperCase() === "TRUE",
-      expirationDate: Number(expiry) > 0 ? Number(expiry) : void 0,
-      name: name2,
-      value
-    });
-  }
-  return out;
-}
-function cookieValueOf(cookies, names) {
-  for (const name2 of names) {
-    const hit = cookies.find((c) => c.name.toLowerCase() === String(name2).toLowerCase() && c.value !== "");
-    if (hit) return hit.value;
-  }
-  return "";
-}
-function cookieIdentityOf(cookies) {
-  return {
-    maskedUser: cookieValueOf(cookies, COOKIE_IDENTITY_NAMES.maskedUser),
-    maskedPhone: cookieValueOf(cookies, COOKIE_IDENTITY_NAMES.maskedPhone),
-    sessionId: cookieValueOf(cookies, COOKIE_IDENTITY_NAMES.sessionId),
-    userName: cookieValueOf(cookies, COOKIE_IDENTITY_NAMES.userName),
-    userId: cookieValueOf(cookies, COOKIE_IDENTITY_NAMES.userId),
-    domainId: cookieValueOf(cookies, COOKIE_IDENTITY_NAMES.domainId)
-  };
-}
-function normalizeCookieSession(input, meta = {}) {
-  const cookies = parseCookieExport(input);
-  const identity = cookieIdentityOf(cookies);
-  const label = identity.maskedUser || identity.userName || identity.maskedPhone || "\u7F51\u9875\u4F1A\u8BDD";
-  const seed = identity.sessionId || identity.userId || identity.domainId || JSON.stringify(cookies.map((c) => c.name));
-  const id = "codearts-web-" + createHash2("sha256").update(seed).digest("hex").slice(0, 12);
-  return {
-    id,
-    accessKeyId: "",
-    secretAccessKey: "",
-    securityToken: "",
-    refreshToken: "",
-    expiresAt: 0,
-    domainId: identity.domainId,
-    userId: identity.userId,
-    userName: label,
-    loginType: "web-cookie",
-    clientId: "",
-    oauthContext: null,
-    webCookies: cookies,
-    source: meta.source || "cookie",
-    needsRelogin: false,
-    needsReloginReason: null,
-    createdAt: Date.now(),
-    updatedAt: Date.now()
   };
 }
 var ALIASES = {
@@ -1453,8 +1338,6 @@ var CodeArtsCredentialStore = class {
         expiresAt: expiresAt || void 0,
         expired: Boolean(expiresAt && expiresAt <= Date.now()),
         canRefresh: Boolean(acc.refreshToken && acc.oauthContext?.pkcePair?.codeVerifier),
-        hasWebCookies: Array.isArray(acc.webCookies) && acc.webCookies.length > 0,
-        cookieCount: Array.isArray(acc.webCookies) ? acc.webCookies.length : 0,
         needsRelogin: Boolean(acc.needsRelogin),
         needsReloginReason: acc.needsReloginReason ?? null,
         updatedAt: acc.updatedAt || void 0,
@@ -1477,30 +1360,6 @@ var CodeArtsCredentialStore = class {
     this.current = credential;
     this.persistAll();
     return redactCredential(credential);
-  }
-  /**
-   * 保存浏览器 Cookie 网页会话。与 AK/SK 账号分开存放，绝不冒充可签名账号。
-   */
-  setCookies(input, meta = {}) {
-    const cookieSession = normalizeCookieSession(input, meta);
-    const existing = this.accounts.findIndex((a) => (a.id || identityOf(a)) === cookieSession.id);
-    if (existing >= 0) {
-      cookieSession.createdAt = this.accounts[existing].createdAt || cookieSession.createdAt;
-      this.accounts[existing] = cookieSession;
-    } else {
-      this.accounts.push(cookieSession);
-    }
-    this.persistAll();
-    return {
-      ok: true,
-      kind: "web-cookie",
-      identity: cookieSession.id,
-      label: cookieSession.userName,
-      cookieCount: cookieSession.webCookies.length,
-      cookieNames: cookieSession.webCookies.map((c) => c.name),
-      signingReady: false,
-      message: "\u5DF2\u4FDD\u5B58\u7F51\u9875 Cookie \u4F1A\u8BDD\uFF08\u4EC5\u7528\u4E8E\u8EAB\u4EFD\u4E0E\u7F51\u9875\u4FA7\u67E5\u8BE2\uFF1B\u5BF9\u8BDD\u4ECD\u9700 AK/SK \u6216\u684C\u9762\u7AEF\u51ED\u636E\uFF09"
-    };
   }
   selectAccount(id) {
     const target = this.accounts.find((a) => (a.id || identityOf(a)) === id);
@@ -3019,13 +2878,6 @@ function apply(ctx, initialConfig) {
         [ROUTE_PREFIX + "/accounts/import", jsonHandler(async (req) => {
           const body = await readBody(req);
           const input = body.raw ?? body.text ?? body;
-          const isCookieExport = Array.isArray(input) && input.length > 0 || Boolean(input && typeof input === "object" && Array.isArray(input.cookies));
-          if (isCookieExport) {
-            const saved2 = store.setCookies(input);
-            refreshModelDiscovery();
-            logInfo("web cookie session saved via import:", saved2.identity, saved2.cookieCount);
-            return { ...saved2, snapshot: await buildSnapshot({ detail: true }) };
-          }
           const saved = store.set(input, { source: "manual" });
           client.clearUsageCache(saved.identity);
           try {
@@ -3036,14 +2888,6 @@ function apply(ctx, initialConfig) {
           refreshModelDiscovery();
           logInfo("account imported:", saved.identity);
           return { ok: true, credential: saved, snapshot: await buildSnapshot({ detail: true, refresh: true }) };
-        })],
-        [ROUTE_PREFIX + "/accounts/cookies", jsonHandler(async (req) => {
-          const body = await readBody(req);
-          const payload = body.cookies ?? body.raw ?? body.text ?? body;
-          const saved = store.setCookies(payload);
-          refreshModelDiscovery();
-          logInfo("web cookie session saved:", saved.identity, saved.cookieCount);
-          return { ...saved, snapshot: await buildSnapshot({ detail: true }) };
         })],
         [ROUTE_PREFIX + "/accounts/desktop", jsonHandler(async (req) => {
           const body = await readBody(req);
@@ -3241,10 +3085,8 @@ export {
   hostIsLoopback,
   inject,
   name,
-  normalizeCookieSession,
   normalizeCredential,
   originIsLoopback,
-  parseCookieExport,
   redactCredential,
   safeErrorMessage,
   signRequest
