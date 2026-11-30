@@ -6,15 +6,15 @@ function isPlainObject(data) {
   return data && typeof data === "object" && !Array.isArray(data);
 }
 function filterKeys(object, filter) {
-  return Object.fromEntries(Object.entries(object).filter(([key2, value]) => filter(key2, value)));
+  return Object.fromEntries(Object.entries(object).filter(([key, value]) => filter(key, value)));
 }
 function mapValues(object, transform) {
-  return Object.fromEntries(Object.entries(object).map(([key2, value]) => [key2, transform(value, key2)]));
+  return Object.fromEntries(Object.entries(object).map(([key, value]) => [key, transform(value, key)]));
 }
 function pick(source, keys, forced) {
   if (!keys) return { ...source };
   const result = {};
-  for (const key2 of keys) if (forced || source[key2] !== void 0) result[key2] = source[key2];
+  for (const key of keys) if (forced || source[key] !== void 0) result[key] = source[key];
   return result;
 }
 var write = /* @__PURE__ */ Symbol.for("cosmokit.volatile.write");
@@ -26,7 +26,7 @@ function snapshot(value, ancestors = /* @__PURE__ */ new Set()) {
   try {
     if (Array.isArray(value)) return Object.freeze(value.map((item) => snapshot(item, ancestors)));
     if (Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null) throw new TypeError("volatile config objects must be plain objects or arrays");
-    return Object.freeze(Object.fromEntries(Object.entries(value).map(([key2, item]) => [key2, snapshot(item, ancestors)])));
+    return Object.freeze(Object.fromEntries(Object.entries(value).map(([key, item]) => [key, snapshot(item, ancestors)])));
   } finally {
     ancestors.delete(value);
   }
@@ -113,10 +113,10 @@ function clone(source, refs = /* @__PURE__ */ new Map()) {
   }
   const result = Object.create(Object.getPrototypeOf(source));
   refs.set(source, result);
-  for (const key2 of Reflect.ownKeys(source)) {
-    const descriptor = { ...Reflect.getOwnPropertyDescriptor(source, key2) };
+  for (const key of Reflect.ownKeys(source)) {
+    const descriptor = { ...Reflect.getOwnPropertyDescriptor(source, key) };
     if ("value" in descriptor) descriptor.value = Reflect.apply(clone, null, [descriptor.value, refs]);
-    Reflect.defineProperty(result, key2, descriptor);
+    Reflect.defineProperty(result, key, descriptor);
   }
   return result;
 }
@@ -146,7 +146,7 @@ function deepEqual(a, b, strict) {
       }) ?? ((!strict || [a2, b2].every((value) => Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null)) && Object.keys({
         ...a2,
         ...b2
-      }).every((key2) => compare(a2[key2], b2[key2])));
+      }).every((key) => compare(a2[key], b2[key])));
     } finally {
       ancestors.delete(a2);
     }
@@ -252,8 +252,8 @@ var Schema = function(options) {
   if (options.refs) {
     const refs = mapValues(options.refs, (options2) => new Schema(options2));
     const getRef = (uid) => refs[uid];
-    for (const key2 in refs) {
-      const options2 = refs[key2];
+    for (const key in refs) {
+      const options2 = refs[key];
       options2.sKey = getRef(options2.sKey);
       options2.inner = getRef(options2.inner);
       options2.list = options2.list && options2.list.map(getRef);
@@ -306,8 +306,8 @@ Schema.prototype.toJSON = function toJSON() {
   globalThis.__schemastery_refs__ = void 0;
   return result;
 };
-Schema.prototype.set = function set(key2, value) {
-  this.dict[key2] = value;
+Schema.prototype.set = function set(key, value) {
+  this.dict[key] = value;
   return this;
 };
 Schema.prototype.push = function push(value) {
@@ -327,14 +327,14 @@ function getInner(value) {
   return value?.$value ?? value?.$inner;
 }
 function extractKeys(data) {
-  return filterKeys(data ?? {}, (key2) => !key2.startsWith("$"));
+  return filterKeys(data ?? {}, (key) => !key.startsWith("$"));
 }
 Schema.prototype.i18n = function i18n(messages) {
   const schema = Schema(this);
   const desc = mergeDesc(schema.meta.description, messages);
   if (Object.keys(desc).length) schema.meta.description = desc;
-  if (schema.dict) schema.dict = mapValues(schema.dict, (inner, key2) => {
-    return inner.i18n(mapValues(messages, (data) => getInner(data)?.[key2] ?? data?.[key2]));
+  if (schema.dict) schema.dict = mapValues(schema.dict, (inner, key) => {
+    return inner.i18n(mapValues(messages, (data) => getInner(data)?.[key] ?? data?.[key]));
   });
   if (schema.list) schema.list = schema.list.map((inner, index) => {
     return inner.i18n(mapValues(messages, (data = {}) => {
@@ -350,25 +350,25 @@ Schema.prototype.i18n = function i18n(messages) {
   if (schema.sKey) schema.sKey = schema.sKey.i18n(mapValues(messages, (data) => data?.$key));
   return schema;
 };
-Schema.prototype.extra = function extra(key2, value) {
+Schema.prototype.extra = function extra(key, value) {
   const schema = Schema(this);
   schema.meta = {
     ...schema.meta,
-    [key2]: value
+    [key]: value
   };
   return schema;
 };
-for (const key2 of [
+for (const key of [
   "required",
   "disabled",
   "collapse",
   "hidden",
   "loose"
-]) Object.assign(Schema.prototype, { [key2](value = true) {
+]) Object.assign(Schema.prototype, { [key](value = true) {
   const schema = Schema(this);
   schema.meta = {
     ...schema.meta,
-    [key2]: value
+    [key]: value
   };
   return schema;
 } });
@@ -405,9 +405,9 @@ Schema.prototype.simplify = function simplify(value) {
   if (isNullable(value)) return value;
   if (this.type === "object" || this.type === "dict") {
     const result = {};
-    for (const key2 in value) {
-      const item = (this.type === "object" ? this.dict[key2] : this.inner)?.simplify(value[key2]);
-      if (this.type === "dict" || !isNullable(item)) result[key2] = item;
+    for (const key in value) {
+      const item = (this.type === "object" ? this.dict[key] : this.inner)?.simplify(value[key]);
+      if (this.type === "dict" || !isNullable(item)) result[key] = item;
     }
     if (deepEqual(result, this.meta.default, this.type === "dict")) return null;
     return result;
@@ -442,7 +442,7 @@ Schema.prototype.role = function role(role, extra2) {
   };
   return schema;
 };
-for (const key2 of [
+for (const key of [
   "default",
   "link",
   "comment",
@@ -450,11 +450,11 @@ for (const key2 of [
   "max",
   "min",
   "step"
-]) Object.assign(Schema.prototype, { [key2](value) {
+]) Object.assign(Schema.prototype, { [key](value) {
   const schema = Schema(this);
   schema.meta = {
     ...schema.meta,
-    [key2]: value
+    [key]: value
   };
   return schema;
 } });
@@ -471,7 +471,7 @@ function validateVolatileSchema(schema, path = [], blocked = false, seen = /* @_
   seen.set(schema, states);
   if (schema.meta?.volatile && blocked) throw new ValidationError("volatile fields require a fixed object path without an enclosing volatile field", { path });
   const nested = blocked || !!schema.meta?.volatile;
-  if (schema.dict) for (const [key2, child] of Object.entries(schema.dict)) validateVolatileSchema(child, [...path, key2], nested, seen);
+  if (schema.dict) for (const [key, child] of Object.entries(schema.dict)) validateVolatileSchema(child, [...path, key], nested, seen);
   if (schema.sKey) validateVolatileSchema(schema.sKey, [...path, "<key>"], true, seen);
   if (schema.inner && (schema.type !== "lazy" || schema.inner[kSchema])) validateVolatileSchema(schema.inner, [...path, "*"], true, seen);
   if (schema.list) for (let index = 0; index < schema.list.length; index++) validateVolatileSchema(schema.list[index], [...path, String(index)], true, seen);
@@ -668,12 +668,12 @@ Schema.extend("bitset", (data, { bits, meta }, options) => {
   let value = 0, keys = [];
   if (typeof data === "number") {
     value = data;
-    for (const key2 in bits) if (data & bits[key2]) keys.push(key2);
+    for (const key in bits) if (data & bits[key]) keys.push(key);
   } else if (Array.isArray(data)) {
     keys = data;
-    for (const key2 of keys) {
-      if (typeof key2 !== "string") throw new ValidationError(`expected string but got ${key2}`, options);
-      if (key2 in bits) value |= bits[key2];
+    for (const key of keys) {
+      if (typeof key !== "string") throw new ValidationError(`expected string but got ${key}`, options);
+      if (key in bits) value |= bits[key];
     }
   } else throw new ValidationError(`expected number or array but got ${data}`, options);
   if (value === meta.default) return [value];
@@ -697,17 +697,17 @@ Schema.extend("is", (data, { constructor }, options) => {
     throw new ValidationError(`expected ${constructor} but got ${data}`, options);
   }
 });
-function property(data, key2, schema, options) {
+function property(data, key, schema, options) {
   try {
-    const [value, adapted] = Schema.resolve(data[key2], schema, {
+    const [value, adapted] = Schema.resolve(data[key], schema, {
       ...options,
-      path: [...options.path || [], key2]
+      path: [...options.path || [], key]
     });
-    if (adapted !== void 0) data[key2] = adapted;
+    if (adapted !== void 0) data[key] = adapted;
     return value;
   } catch (e) {
     if (!options?.autofix) throw e;
-    delete data[key2];
+    delete data[key];
     return schema.meta.volatile ? createVolatile(schema.meta.default) : schema.meta.default;
   }
 }
@@ -719,17 +719,17 @@ Schema.extend("array", (data, { inner, meta }, options) => {
 Schema.extend("dict", (data, { inner, sKey }, options, strict) => {
   if (!isPlainObject(data)) throw new ValidationError(`expected object but got ${data}`, options);
   const result = {};
-  for (const key2 in data) {
+  for (const key in data) {
     let rKey;
     try {
-      rKey = Schema.resolve(key2, sKey, options)[0];
+      rKey = Schema.resolve(key, sKey, options)[0];
     } catch (error) {
       if (strict) continue;
       throw error;
     }
-    result[rKey] = property(data, key2, inner, options);
-    data[rKey] = data[key2];
-    if (key2 !== rKey) delete data[key2];
+    result[rKey] = property(data, key, inner, options);
+    data[rKey] = data[key];
+    if (key !== rKey) delete data[key];
   }
   return [result];
 });
@@ -741,17 +741,17 @@ Schema.extend("tuple", (data, { list }, options, strict) => {
   return [result];
 });
 function merge(result, data) {
-  for (const key2 in data) {
-    if (key2 in result) continue;
-    result[key2] = data[key2];
+  for (const key in data) {
+    if (key in result) continue;
+    result[key] = data[key];
   }
 }
 Schema.extend("object", (data, { dict }, options, strict) => {
   if (!isPlainObject(data)) throw new ValidationError(`expected object but got ${data}`, options);
   const result = {};
-  for (const key2 in dict) {
-    const value = property(data, key2, dict[key2], options);
-    if (!isNullable(value) || key2 in data) result[key2] = value;
+  for (const key in dict) {
+    const value = property(data, key, dict[key], options);
+    if (!isNullable(value) || key in data) result[key] = value;
   }
   if (!strict) merge(result, data);
   return [result];
@@ -789,8 +789,8 @@ function defineMethod(name2, keys, format) {
   formatters[name2] = format;
   Object.assign(Schema, { [name2](...args) {
     const schema = new Schema({ type: name2 });
-    keys.forEach((key2, index) => {
-      switch (key2) {
+    keys.forEach((key, index) => {
+      switch (key) {
         case "sKey":
           schema.sKey = args[index] ?? Schema.string();
           break;
@@ -805,9 +805,9 @@ function defineMethod(name2, keys, format) {
           break;
         case "bits":
           schema.bits = {};
-          for (const key3 in args[index]) {
-            if (typeof args[index][key3] !== "number") continue;
-            schema.bits[key3] = args[index][key3];
+          for (const key2 in args[index]) {
+            if (typeof args[index][key2] !== "number") continue;
+            schema.bits[key2] = args[index][key2];
           }
           break;
         case "callback": {
@@ -821,7 +821,7 @@ function defineMethod(name2, keys, format) {
           break;
         }
         default:
-          schema[key2] = args[index];
+          schema[key] = args[index];
       }
     });
     if (name2 === "object" || name2 === "dict") schema.meta.default = {};
@@ -847,8 +847,8 @@ defineMethod("dict", ["inner", "sKey"], ({ inner, sKey }) => `{ [key: ${sKey.toS
 defineMethod("tuple", ["list"], ({ list }) => `[${list.map((inner) => inner.toString()).join(", ")}]`);
 defineMethod("object", ["dict"], ({ dict }) => {
   if (Object.keys(dict).length === 0) return "{}";
-  return `{ ${Object.entries(dict).map(([key2, inner]) => {
-    return `${key2}${inner.meta.required ? "" : "?"}: ${inner.toString()}`;
+  return `{ ${Object.entries(dict).map(([key, inner]) => {
+    return `${key}${inner.meta.required ? "" : "?"}: ${inner.toString()}`;
   }).join(", ")} }`;
 });
 defineMethod("union", ["list"], ({ list }, inline) => {
@@ -955,12 +955,12 @@ function canonicalQueryOf(url) {
   for (const part of raw.split("&")) {
     if (!part || part.includes(";")) continue;
     const eq = part.indexOf("=");
-    const key2 = eq < 0 ? part : part.slice(0, eq);
+    const key = eq < 0 ? part : part.slice(0, eq);
     const value = eq < 0 ? "" : part.slice(eq + 1);
-    rows.push([pct(decode(key2), URI_UNRESERVED), pct(decode(value), URI_UNRESERVED)]);
+    rows.push([pct(decode(key), URI_UNRESERVED), pct(decode(value), URI_UNRESERVED)]);
   }
   rows.sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0);
-  return rows.map(([key2, value]) => key2 + "=" + value).join("&");
+  return rows.map(([key, value]) => key + "=" + value).join("&");
 }
 function sdkDateOf(headers) {
   const found = headers.find(([k]) => k.toLowerCase() === "x-sdk-date");
@@ -969,10 +969,10 @@ function sdkDateOf(headers) {
 }
 function signRequest(method, url, headers, body, credential, includeHost = false, options = {}) {
   const out = headers.map(([k, v]) => [String(k), String(v)]);
-  const upsert = (key2, value) => {
-    const i = out.findIndex(([k]) => k.toLowerCase() === key2.toLowerCase());
+  const upsert = (key, value) => {
+    const i = out.findIndex(([k]) => k.toLowerCase() === key.toLowerCase());
     if (i >= 0) out[i][1] = value;
-    else out.push([key2, value]);
+    else out.push([key, value]);
   };
   if (!options.domainless && credential.securityToken) upsert("X-Security-Token", credential.securityToken);
   if (!options.domainless && credential.domainId) upsert("X-Domain-Id", credential.domainId);
@@ -1005,19 +1005,24 @@ function signRequest(method, url, headers, body, credential, includeHost = false
 
 // src/store.ts
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 function safeErrorMessage(error) {
   const raw = error instanceof Error ? error.message : String(error ?? "unknown error");
   return raw.replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, "[redacted-jwt]").replace(/(\b(?:token|access_token|refresh_token|accessToken|refreshToken|secretAccessKey|authorization)\s*[:=]\s*)["']?[^\s"',}]+["']?/gi, "$1[redacted]");
 }
+function dshRootDir() {
+  return process.env.DSH_STATE_DIR || process.env.XDG_STATE_HOME || join(homedir(), ".dsh");
+}
 function stateDir() {
-  const base = process.env.DSH_STATE_DIR || process.env.XDG_STATE_HOME || join(homedir(), ".dsh");
-  return join(base, "dsh-connect-codearts");
+  return join(dshRootDir(), "dsh-connect-codearts");
 }
 function credentialPath() {
   return join(stateDir(), "credential.json");
+}
+function accountsPath() {
+  return join(stateDir(), "accounts.json");
 }
 function ledgerPath() {
   return join(stateDir(), "ledger.json");
@@ -1041,44 +1046,67 @@ function tokenTail(value) {
 }
 function identityOf(credential) {
   const row = credential ?? {};
-  if (row.domainId || row.userId || row.domain_id || row.user_id) {
-    return "codearts-" + String(row.domainId ?? row.domain_id ?? "") + "-" + String(row.userId ?? row.user_id ?? "");
+  const domain = String(row.domainId ?? row.domain_id ?? "").trim();
+  const user = String(row.userId ?? row.user_id ?? "").trim();
+  if (domain || user) {
+    return "codearts-" + domain + "-" + user;
   }
   return "codearts-ak-" + tokenTail(row.accessKeyId ?? row.access_key_id);
 }
+function sessionIdentityOf(credential) {
+  const row = credential ?? {};
+  const domain = String(row.domainId ?? row.domain_id ?? "").trim();
+  const user = String(row.userId ?? row.user_id ?? "").trim();
+  if (domain || user) return domain + ":" + user;
+  const name2 = String(row.userName ?? row.user_name ?? "").trim();
+  if (name2) return name2;
+  return String(row.accessKeyId ?? row.access_key_id ?? "").trim();
+}
+function displayNameOf(credential) {
+  if (!credential) return "";
+  const name2 = String(credential.userName ?? credential.label ?? "").trim();
+  if (name2) return name2;
+  const tail = tokenTail(credential.accessKeyId);
+  return tail ? "AK \xB7\xB7\xB7" + tail : identityOf(credential);
+}
 function redactCredential(credential) {
   if (!credential) return { configured: false };
+  const expiresAt = credential.expiresAt || null;
   return {
     configured: true,
     identity: identityOf(credential),
-    name: credential.userName || "",
+    name: displayNameOf(credential),
+    source: credential.source || "manual",
     tokenTail: tokenTail(credential.accessKeyId),
-    expiresAt: credential.expiresAt ?? null,
+    expiresAt,
+    expired: Boolean(expiresAt && expiresAt <= Date.now()),
     hasSecurityToken: Boolean(credential.securityToken),
     hasRefreshToken: Boolean(credential.refreshToken),
+    hasDpop: Boolean(credential.oauthContext?.dpopKeyPair || credential.dpopPrivateKey),
     canRefresh: Boolean(credential.refreshToken && credential.oauthContext?.pkcePair?.codeVerifier),
     needsRelogin: Boolean(credential.needsRelogin),
-    needsReloginReason: credential.needsReloginReason ?? null
+    needsReloginReason: credential.needsReloginReason ?? null,
+    updatedAt: credential.updatedAt ?? null
   };
 }
 var ALIASES = {
-  accessKeyId: ["access_key_id", "accesskeyid", "ak", "access key id", "access", "accesskeyid"],
+  accessKeyId: ["access_key_id", "accesskeyid", "ak", "access key id", "access"],
   secretAccessKey: ["secret_access_key", "secretaccesskey", "sk", "secret key", "secret"],
   securityToken: ["security_token", "securitytoken", "sts", "token"],
   refreshToken: ["refresh_token", "refreshtoken"],
   expiresAt: ["expires_at", "expiration", "expiresat"],
   domainId: ["domain_id", "domainid", "domain"],
   userId: ["user_id", "userid"],
-  userName: ["user_name", "username"]
+  userName: ["user_name", "username", "label"]
 };
-function normalizedKey(key2) {
-  return String(key2 ?? "").toLowerCase().replace(/[\s_-]/g, "");
+function normalizedKey(key) {
+  return String(key ?? "").toLowerCase().replace(/[\s_-]/g, "");
 }
 function findAlias(input, aliases) {
   for (const alias of aliases) {
     const normalized = normalizedKey(alias);
-    if (input[alias] !== void 0) return input[alias];
-    const found = Object.keys(input).find((key2) => normalizedKey(key2) === normalized);
+    if (input[alias] !== void 0 && input[alias] !== "") return input[alias];
+    const found = Object.keys(input).find((key) => normalizedKey(key) === normalized && input[key] !== "");
     if (found) return input[found];
   }
   return void 0;
@@ -1091,24 +1119,36 @@ function parseExpiry(value) {
   const parsed = Date.parse(String(value));
   return Number.isFinite(parsed) ? parsed : 0;
 }
-function normalizeCredential(input) {
+function normalizeCredential(input, meta = {}) {
   const row = input && typeof input === "object" ? input : String(input ?? "");
   let source = row;
   if (typeof row === "string") {
     const text = row.trim();
-    const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-    source = {};
-    for (const line of lines) {
-      const match = line.match(/^([^:=]+)[:=]\s*(.+)$/);
-      if (match) source[match[1].trim()] = match[2].trim();
-      else {
-        const parts = line.split(/\s+/);
-        if (!source.accessKeyId) source.accessKeyId = parts.shift();
-        if (!source.secretAccessKey && parts.length) source.secretAccessKey = parts.shift();
+    if (text.startsWith("{")) {
+      try {
+        const parsed = JSON.parse(text);
+        if (parsed && typeof parsed === "object") source = parsed;
+      } catch {
+      }
+    }
+    if (typeof source === "string") {
+      const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+      source = {};
+      for (const line of lines) {
+        const match = line.match(/^([^:=]+)[:=]\s*(.+)$/);
+        if (match) source[match[1].trim()] = match[2].trim();
+        else {
+          const parts = line.split(/\s+/);
+          if (!source.accessKeyId) source.accessKeyId = parts.shift();
+          if (!source.secretAccessKey && parts.length) source.secretAccessKey = parts.shift();
+        }
       }
     }
   }
+  const rawOauth = source.oauthContext ?? source.oauth_context ?? null;
+  const oauthContext = rawOauth && typeof rawOauth === "object" ? rawOauth : source.dpopPrivateKey || source.dpop_key_pair ? { dpopKeyPair: source.dpopPrivateKey ?? source.dpop_key_pair } : null;
   const credential = {
+    id: String(source.id || "").trim() || void 0,
     accessKeyId: String(findAlias(source, ALIASES.accessKeyId) ?? "").trim(),
     secretAccessKey: String(findAlias(source, ALIASES.secretAccessKey) ?? "").trim(),
     securityToken: String(findAlias(source, ALIASES.securityToken) ?? "").trim(),
@@ -1118,38 +1158,180 @@ function normalizeCredential(input) {
     userId: String(findAlias(source, ALIASES.userId) ?? "").trim(),
     userName: String(findAlias(source, ALIASES.userName) ?? "").trim(),
     loginType: String(source.loginType ?? source.login_type ?? ""),
-    oauthContext: source.oauthContext ?? source.oauth_context ?? null,
+    clientId: String(source.clientId ?? source.client_id ?? "").trim(),
+    oauthContext,
+    source: meta.source || source.source || "manual",
     needsRelogin: false,
     needsReloginReason: null,
+    createdAt: Number(source.createdAt) || Date.now(),
     updatedAt: Date.now()
   };
-  for (const key2 of ["accessKeyId", "secretAccessKey", "securityToken"]) {
-    if (credential[key2].length > MAX_TOKEN_LENGTH) throw new Error("CodeArts \u51ED\u636E\u5B57\u6BB5\u8D85\u8FC7 " + MAX_TOKEN_LENGTH + " \u5B57\u7B26");
+  credential.id = credential.id || identityOf(credential);
+  for (const key of ["accessKeyId", "secretAccessKey", "securityToken"]) {
+    if (credential[key].length > MAX_TOKEN_LENGTH) throw new Error("CodeArts \u51ED\u636E\u5B57\u6BB5\u8D85\u8FC7 " + MAX_TOKEN_LENGTH + " \u5B57\u7B26");
   }
   if (!credential.accessKeyId || !credential.secretAccessKey) {
     throw new Error("Access Key ID and Secret Access Key are required");
   }
   return credential;
 }
+function desktopAuthCandidatePaths() {
+  const list = [join(dshRootDir(), ".codearts-auth.json")];
+  const homeAuth = join(homedir(), ".dsh", ".codearts-auth.json");
+  if (!list.includes(homeAuth)) list.push(homeAuth);
+  return list;
+}
 var CodeArtsCredentialStore = class {
   constructor() {
-    this.current = readJson(credentialPath(), null);
+    this.accounts = [];
+    this.activeId = "";
+    this.current = null;
+    this.reloadFromDisk();
+  }
+  reloadFromDisk() {
+    const legacy = readJson(credentialPath(), null);
+    const vault = readJson(accountsPath(), null);
+    if (vault && Array.isArray(vault.accounts)) {
+      this.accounts = vault.accounts.filter((item) => item && item.accessKeyId && item.secretAccessKey);
+      this.activeId = typeof vault.activeId === "string" ? vault.activeId : "";
+    } else if (legacy && legacy.accessKeyId && legacy.secretAccessKey) {
+      const normalized = { ...legacy, id: legacy.id || identityOf(legacy), source: legacy.source || "manual" };
+      this.accounts = [normalized];
+      this.activeId = normalized.id;
+      atomicWrite(accountsPath(), { activeId: this.activeId, accounts: this.accounts });
+    } else {
+      this.accounts = [];
+      this.activeId = "";
+    }
+    this.current = this.accounts.find((a) => a.id === this.activeId) || this.accounts[0] || legacy || null;
+    if (this.current && !this.activeId) this.activeId = this.current.id || identityOf(this.current);
+  }
+  persistAll() {
+    if (this.current) {
+      atomicWrite(credentialPath(), this.current);
+    }
+    atomicWrite(accountsPath(), { activeId: this.activeId, accounts: this.accounts });
   }
   get() {
     return this.current;
   }
-  set(input) {
-    const credential = normalizeCredential(input);
-    atomicWrite(credentialPath(), credential);
+  getActiveId() {
+    return this.activeId || (this.current ? identityOf(this.current) : "");
+  }
+  listAccounts() {
+    const active = this.getActiveId();
+    return this.accounts.map((acc) => {
+      const id = acc.id || identityOf(acc);
+      const expiresAt = acc.expiresAt || null;
+      return {
+        id,
+        label: displayNameOf(acc),
+        source: acc.source || "manual",
+        accessKeyTail: tokenTail(acc.accessKeyId),
+        domainId: acc.domainId || "",
+        userId: acc.userId || "",
+        userName: acc.userName || "",
+        expiresAt: expiresAt || void 0,
+        expired: Boolean(expiresAt && expiresAt <= Date.now()),
+        canRefresh: Boolean(acc.refreshToken && acc.oauthContext?.pkcePair?.codeVerifier),
+        needsRelogin: Boolean(acc.needsRelogin),
+        needsReloginReason: acc.needsReloginReason ?? null,
+        updatedAt: acc.updatedAt || void 0,
+        current: id === active
+      };
+    });
+  }
+  set(input, meta = {}) {
+    const credential = normalizeCredential(input, meta);
+    const id = credential.id || identityOf(credential);
+    credential.id = id;
+    const idx = this.accounts.findIndex((a) => (a.id || identityOf(a)) === id);
+    if (idx >= 0) {
+      credential.createdAt = this.accounts[idx].createdAt || credential.createdAt;
+      this.accounts[idx] = credential;
+    } else {
+      this.accounts.push(credential);
+    }
+    this.activeId = id;
     this.current = credential;
+    this.persistAll();
     return redactCredential(credential);
   }
-  canRefresh() {
-    const credential = this.get();
+  selectAccount(id) {
+    const target = this.accounts.find((a) => (a.id || identityOf(a)) === id);
+    if (!target) throw new Error("\u672A\u627E\u5230\u6307\u5B9A\u7684 CodeArts \u8D26\u53F7");
+    this.activeId = target.id || identityOf(target);
+    this.current = target;
+    this.persistAll();
+    return redactCredential(target);
+  }
+  removeAccount(id) {
+    const targetId = String(id || this.getActiveId() || "").trim();
+    if (!targetId) return this.listAccounts();
+    this.accounts = this.accounts.filter((a) => (a.id || identityOf(a)) !== targetId);
+    if (this.activeId === targetId || !this.accounts.some((a) => (a.id || identityOf(a)) === this.activeId)) {
+      this.current = this.accounts[0] || null;
+      this.activeId = this.current ? this.current.id || identityOf(this.current) : "";
+    } else {
+      this.current = this.accounts.find((a) => (a.id || identityOf(a)) === this.activeId) || null;
+    }
+    if (this.current) {
+      atomicWrite(credentialPath(), this.current);
+    } else {
+      atomicWrite(credentialPath(), null);
+    }
+    atomicWrite(accountsPath(), { activeId: this.activeId, accounts: this.accounts });
+    return this.listAccounts();
+  }
+  orderedAccounts(poolFailoverEnabled = false) {
+    if (!this.accounts.length) return this.current ? [this.current] : [];
+    const active = this.current || this.accounts[0];
+    if (!poolFailoverEnabled) return active ? [active] : [];
+    const activeId = active.id || identityOf(active);
+    return [active, ...this.accounts.filter((a) => (a.id || identityOf(a)) !== activeId)];
+  }
+  discoverDesktopCandidates() {
+    const out = [];
+    for (const file of desktopAuthCandidatePaths()) {
+      if (!existsSync(file)) continue;
+      const raw = readJson(file, null);
+      if (!raw || typeof raw !== "object") continue;
+      if (!raw.accessKeyId || !raw.secretAccessKey) continue;
+      try {
+        const norm = normalizeCredential(raw, { source: "desktop" });
+        const id = norm.id || identityOf(norm);
+        const alreadyAdded = this.accounts.some((a) => (a.id || identityOf(a)) === id || a.accessKeyId === norm.accessKeyId);
+        out.push({
+          key: file,
+          source: "~/.dsh/.codearts-auth.json",
+          label: displayNameOf(norm),
+          accessKeyTail: tokenTail(norm.accessKeyId),
+          expiresAt: norm.expiresAt || void 0,
+          expired: Boolean(norm.expiresAt && norm.expiresAt <= Date.now()),
+          canRefresh: Boolean(norm.refreshToken && norm.oauthContext?.pkcePair?.codeVerifier),
+          hasDpop: Boolean(norm.oauthContext?.dpopKeyPair),
+          alreadyAdded
+        });
+      } catch {
+      }
+    }
+    return out;
+  }
+  importDesktopAuth(candidateKey) {
+    const paths = candidateKey ? [candidateKey] : desktopAuthCandidatePaths();
+    for (const file of paths) {
+      if (!existsSync(file)) continue;
+      const raw = readJson(file, null);
+      if (!raw || typeof raw !== "object") continue;
+      if (!raw.accessKeyId || !raw.secretAccessKey) continue;
+      return this.set(raw, { source: "desktop" });
+    }
+    throw new Error("\u672C\u673A\u672A\u68C0\u6D4B\u5230\u53EF\u7528\u7684 ~/.dsh/.codearts-auth.json \u51ED\u636E");
+  }
+  canRefresh(credential = this.get()) {
     return Boolean(credential?.refreshToken && credential?.oauthContext?.pkcePair?.codeVerifier);
   }
-  needsRefresh(leadMs = 15 * 60 * 1e3, at = Date.now()) {
-    const credential = this.get();
+  needsRefresh(leadMs = 15 * 60 * 1e3, at = Date.now(), credential = this.get()) {
     if (!credential?.securityToken) return false;
     if (!credential.expiresAt) return false;
     if (!Number.isFinite(credential.expiresAt)) return true;
@@ -1161,7 +1343,7 @@ var CodeArtsCredentialStore = class {
       throw new Error("CodeArts \u8D26\u53F7\u7F3A\u5C11\u53EF\u7528\u7684\u4E34\u65F6\u51ED\u636E\uFF0C\u8BF7\u91CD\u65B0\u767B\u5F55");
     }
     if (credential.needsRelogin) throw new Error(credential.needsReloginReason || "CodeArts \u51ED\u636E\u9700\u8981\u91CD\u65B0\u767B\u5F55");
-    if (this.needsRefresh()) {
+    if (this.needsRefresh(15 * 60 * 1e3, Date.now(), credential)) {
       await this.refresh();
       credential = this.get();
     }
@@ -1173,11 +1355,10 @@ var CodeArtsCredentialStore = class {
     const relogin = () => {
       credential.needsRelogin = true;
       credential.needsReloginReason = "CodeArts \u51ED\u636E\u7F3A\u5C11 refresh token \u6216 OAuth \u4E0A\u4E0B\u6587\uFF08PKCE/DPoP\uFF09\uFF0C\u65E0\u6CD5\u7EED\u671F\uFF0C\u8BF7\u91CD\u65B0\u767B\u5F55";
-      atomicWrite(credentialPath(), credential);
-      this.current = credential;
+      this.persistAll();
       throw new Error(credential.needsReloginReason);
     };
-    if (!this.canRefresh()) relogin();
+    if (!this.canRefresh(credential)) relogin();
     if (typeof globalThis.__codeartsHostCredentialRefresh !== "function") relogin();
     const before = JSON.stringify(credential);
     let next;
@@ -1191,10 +1372,8 @@ var CodeArtsCredentialStore = class {
       throw new Error("CodeArts \u6362\u8BC1\u6CA1\u6709\u8FD4\u56DE\u65B0\u7684 access key");
     }
     if (typeof next === "object" && next !== null) {
-      merged: {
-        for (const key2 of ["accessKeyId", "secretAccessKey", "securityToken", "expiresAt", "domainId", "userId", "userName", "refreshToken"]) {
-          if (next[key2] !== void 0) credential[key2] = next[key2];
-        }
+      for (const key of ["accessKeyId", "secretAccessKey", "securityToken", "expiresAt", "domainId", "userId", "userName", "refreshToken"]) {
+        if (next[key] !== void 0) credential[key] = next[key];
       }
     }
     credential.securityToken = token;
@@ -1204,8 +1383,11 @@ var CodeArtsCredentialStore = class {
     credential.needsReloginReason = null;
     if (JSON.stringify(credential) === before && token === credential.accessKeyId) {
     }
-    atomicWrite(credentialPath(), credential);
+    const id = credential.id || identityOf(credential);
+    const idx = this.accounts.findIndex((a) => (a.id || identityOf(a)) === id);
+    if (idx >= 0) this.accounts[idx] = credential;
     this.current = credential;
+    this.persistAll();
     return redactCredential(credential);
   }
   view() {
@@ -1285,6 +1467,38 @@ var CodeArtsAdapter = class {
   setModels(models) {
     this.models = Array.isArray(models) ? models : [];
   }
+  prefs() {
+    if (typeof this.options.getPreferences === "function") {
+      try {
+        return this.options.getPreferences() ?? {};
+      } catch {
+      }
+    }
+    return {};
+  }
+  decorateModel(model) {
+    const prefs = this.prefs();
+    const imageIds = Array.isArray(prefs.imageModelIds) ? prefs.imageModelIds : [];
+    const supportsImages = prefs.imageSelectionExplicit ? imageIds.includes(model.id) : Boolean(model.supportsImages);
+    const rawCtx = finiteNumber(model.contextWindow, 0);
+    const overrideCtx = prefs.contextOverrides?.[model.id];
+    const contextWindow = typeof overrideCtx === "number" && overrideCtx > 0 ? rawCtx > 0 ? Math.min(rawCtx, overrideCtx) : overrideCtx : rawCtx > 0 ? rawCtx : void 0;
+    const defaultEffort = prefs.defaultEfforts?.[model.id];
+    return {
+      id: model.id,
+      name: model.name,
+      provider: PROVIDER,
+      description: model.description,
+      contextWindow,
+      maxOutputTokens: model.maxOutputTokens,
+      supportsImages,
+      supportsToolCall: model.supportsToolCall,
+      source: model.source,
+      benefit: model.benefit,
+      credits: model.credits,
+      ...defaultEffort ? { defaultEffort } : {}
+    };
+  }
   providerInfo(provider) {
     return { id: provider, name: PROVIDER_DISPLAY_NAME };
   }
@@ -1298,25 +1512,18 @@ var CodeArtsAdapter = class {
     return { width: image.width, height: image.height, maxBytes: image.bytes };
   }
   async listModels() {
-    return this.client.models.filter((model) => model.display_enabled !== false).map((model) => ({
-      id: model.id,
-      name: model.name,
-      provider: PROVIDER,
-      description: model.description,
-      contextWindow: model.contextWindow,
-      maxOutputTokens: model.maxOutputTokens,
-      supportsImages: model.supportsImages,
-      supportsToolCall: model.supportsToolCall,
-      benefit: model.benefit,
-      credits: model.credits
-    }));
+    const prefs = this.prefs();
+    if (prefs.enabled === false) return [];
+    const baseList = this.client.models.filter((model) => model.display_enabled !== false);
+    const filtered = prefs.visibleModelsExplicit && Array.isArray(prefs.visibleModelIds) ? baseList.filter((model) => prefs.visibleModelIds.includes(model.id)) : baseList;
+    return filtered.map((model) => this.decorateModel(model));
   }
   async resolveModel(provider, model) {
     if (typeof model !== "string" || model === "") throw new Error("model_not_found");
     const exact = this.client.models.find((row) => row.id === model);
     const found = exact ?? this.client.models.find((row) => row.id.toLowerCase() === model.toLowerCase());
     if (!found) throw new Error("model_not_found");
-    return { provider, id: found.id, name: found.name, ...found };
+    return { provider, ...this.decorateModel(found), ...found, id: found.id, name: found.name };
   }
   async prepareCall(provider, model, signal) {
     const resolved = await this.resolveModel(provider, model, signal);
@@ -1324,8 +1531,13 @@ var CodeArtsAdapter = class {
   }
   async *stream(options) {
     const resolved = await this.resolveModel(PROVIDER, options.model);
-    const payload = buildUpstreamPayload(options, resolved);
-    const credential = await this.client.store.ensure();
+    const callOptions = { ...options };
+    if (callOptions.reasoning_effort === void 0 && callOptions.reasoningEffort === void 0 && callOptions.effort === void 0 && callOptions.enable_thinking === void 0 && resolved.defaultEffort) {
+      callOptions.reasoning_effort = resolved.defaultEffort;
+    }
+    const payload = buildUpstreamPayload(callOptions, resolved);
+    const credential = options.credential ?? await this.client.store.ensure();
+    const sessionIdentity = sessionIdentityOf(credential);
     const endpoint = this.client.baseUrl + CHAT_PATH;
     const headers = [
       ["Content-Type", "application/json"],
@@ -1342,20 +1554,22 @@ var CodeArtsAdapter = class {
     ];
     if (resolved.benefit || resolved.source === "benefit") headers.push(["maas_type", "benefit"]);
     if (this.options.stripHarnessIdentity !== false) headers.push(["user-agent", "CodeArts-DSH/" + PLUGIN_VERSION]);
-    const sessionId = await this.client.openSession();
+    const sessionId = await this.client.openSession({ identity: sessionIdentity, model: resolved.id });
     if (!sessionId) {
-      await this.client.closeSession();
+      await this.client.closeSession({ identity: sessionIdentity });
       throw new Error("CodeArts \u4F1A\u8BDD\u69FD\u5F00\u542F\u5931\u8D25\uFF08\u5BBF\u4E3B\u672A\u8FD4\u56DE\u4F1A\u8BDD id\uFF09");
     }
     headers.push(["User-Session-Id", sessionId]);
     const body = JSON.stringify(payload);
     if (Buffer.byteLength(body, "utf8") > MAX_REQUEST_BYTES) {
-      await this.client.closeSession();
+      await this.client.closeSession({ sessionId, identity: sessionIdentity });
       throw new Error("CodeArts \u5BF9\u8BDD\u8BF7\u6C42\u8D85\u8FC7 6 MiB");
     }
     const signed = signRequest("POST", endpoint, headers, body, credential, false);
     const outgoingHeaders = new Headers(Object.fromEntries(signed));
-    if (this.options.stripHarnessIdentity === false) outgoingHeaders.set("user-agent", options.headers?.["user-agent"] ?? options.headers?.["User-Agent"] ?? "CodeArts-DSH/" + PLUGIN_VERSION);
+    if (this.options.stripHarnessIdentity === false) {
+      outgoingHeaders.set("user-agent", options.headers?.["user-agent"] ?? options.headers?.["User-Agent"] ?? "CodeArts-DSH/" + PLUGIN_VERSION);
+    }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), STREAM_IDLE_TIMEOUT_MS);
     let response;
@@ -1433,7 +1647,56 @@ var CodeArtsAdapter = class {
       throw new Error(safeErrorMessage(error));
     } finally {
       clearTimeout(timer);
-      await this.client.closeSession();
+      await this.client.closeSession({ sessionId, identity: sessionIdentity });
+    }
+  }
+  async probeModel(modelId, speedtest = false) {
+    const startedAt = Date.now();
+    let firstTokenAt;
+    let outputChars = 0;
+    let completionTokens = 0;
+    try {
+      for await (const chunk of this.stream({
+        model: modelId,
+        messages: [
+          {
+            role: "user",
+            content: speedtest ? "Write numbers 1 to 30 separated by spaces on one line." : "Reply with OK."
+          }
+        ],
+        max_tokens: speedtest ? 128 : 16
+      })) {
+        if (chunk.type === "text" || chunk.type === "reasoning") {
+          if (firstTokenAt === void 0) firstTokenAt = Date.now();
+          outputChars += String(chunk.text ?? "").length;
+        }
+        if (chunk.type === "usage" && typeof chunk.usage?.completion_tokens === "number") {
+          completionTokens = chunk.usage.completion_tokens;
+        }
+      }
+      const endedAt = Date.now();
+      const latencyMs = Math.max(1, endedAt - startedAt);
+      const ttftMs = firstTokenAt ? Math.max(1, firstTokenAt - startedAt) : void 0;
+      const genMs = firstTokenAt && endedAt > firstTokenAt ? endedAt - firstTokenAt : latencyMs;
+      const estTokens = completionTokens > 0 ? completionTokens : Math.max(1, Math.round(outputChars / 4));
+      const tokensPerSec = speedtest && genMs > 0 ? Number((estTokens / (genMs / 1e3)).toFixed(1)) : void 0;
+      return {
+        modelId,
+        ok: true,
+        atMs: endedAt,
+        latencyMs,
+        ...ttftMs !== void 0 ? { ttftMs } : {},
+        ...tokensPerSec !== void 0 ? { tokensPerSec } : {},
+        outputChars
+      };
+    } catch (error) {
+      return {
+        modelId,
+        ok: false,
+        atMs: Date.now(),
+        latencyMs: Math.max(1, Date.now() - startedAt),
+        error: safeErrorMessage(error)
+      };
     }
   }
 };
@@ -1503,6 +1766,35 @@ async function handleLoopbackRequest(req, res, deps) {
   res.end();
 }
 
+// src/logger.ts
+var logs = [];
+var failures = [];
+var MAX_LOGS = 200;
+var MAX_FAILURES = 20;
+function logInfo(...args) {
+  const rendered = args.map((x) => typeof x === "string" ? x : JSON.stringify(x)).join(" ");
+  const line = (/* @__PURE__ */ new Date()).toISOString() + " " + safeErrorMessage(rendered).slice(0, 600);
+  logs.push(line);
+  if (logs.length > MAX_LOGS) logs.splice(0, logs.length - MAX_LOGS);
+  console.log("[dsh-connect-codearts]", safeErrorMessage(rendered));
+}
+function logWarn(...args) {
+  logInfo("WARN", ...args);
+}
+function recordFailure(error) {
+  const clean = safeErrorMessage(error).trim().slice(0, 240);
+  if (!clean) return;
+  failures.unshift((/* @__PURE__ */ new Date()).toLocaleTimeString() + " " + clean);
+  if (failures.length > MAX_FAILURES) failures.length = MAX_FAILURES;
+  logWarn(clean);
+}
+function readLogs(limit = 80) {
+  return logs.slice(-Math.max(1, Math.min(MAX_LOGS, limit)));
+}
+function readFailures() {
+  return [...failures];
+}
+
 // src/upstream.ts
 function asArray(value) {
   return Array.isArray(value) ? value : [];
@@ -1515,10 +1807,19 @@ function finiteNumber2(value, fallback = 0) {
   const parsed = typeof value === "string" ? Number(value.trim()) : Number(value);
   return Number.isFinite(parsed) ? parsed : fallback;
 }
+function finiteOptional(value) {
+  if (value === void 0 || value === null || value === "") return void 0;
+  const parsed = typeof value === "string" ? Number(value.trim()) : Number(value);
+  return Number.isFinite(parsed) ? parsed : void 0;
+}
 function parseDateMs(value) {
   if (value === void 0 || value === null || value === "") return void 0;
   if (typeof value === "number" && Number.isFinite(value)) return value < 1e12 ? value * 1e3 : value;
   const raw = String(value).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+    const parsed2 = Date.parse(raw + "T00:00:00.000Z");
+    return Number.isFinite(parsed2) ? parsed2 + 24 * 60 * 60 * 1e3 : void 0;
+  }
   const numeric = Number(raw);
   if (Number.isFinite(numeric)) return numeric < 1e12 ? numeric * 1e3 : numeric;
   let normalized = raw.replace(" ", "T");
@@ -1526,15 +1827,14 @@ function parseDateMs(value) {
   const parsed = Date.parse(normalized);
   return Number.isFinite(parsed) ? parsed : void 0;
 }
-function validExpiry(value) {
-  const now = Date.now();
+function validExpiry(value, now = Date.now()) {
   return typeof value === "number" && value > now && value <= now + CREDIT_WINDOW_MS;
 }
 function compact(value) {
   const number = finiteNumber2(value);
   if (!Number.isFinite(number) || number === 0) return "0";
-  if (Math.abs(number) >= 1e4) return (number / 1e4).toFixed(1).replace(/\.0$/, "") + " \u4E07";
-  return String(number);
+  if (Math.abs(number - Math.round(number)) < 1e-6) return String(Math.round(number));
+  return number.toFixed(2).replace(/\.?0+$/, "");
 }
 function displayEnabled(row) {
   return row?.display_enabled !== false && row?.displayEnabled !== false;
@@ -1545,7 +1845,16 @@ function parseCredits(row) {
   return String(firstDefined(active?.ratio_display, active?.ratioDisplay, "") ?? "");
 }
 function modelRow(raw, source, benefit = false) {
-  const id = String(firstDefined(raw?.model_parameters?.model_id, raw?.model_parameters?.model_alias, raw?.model_id, raw?.modelId, raw?.model, raw?.id, raw?.agent_id, raw?.original_id) ?? "").trim();
+  const id = String(firstDefined(
+    raw?.model_parameters?.model_id,
+    raw?.model_parameters?.model_alias,
+    raw?.model_id,
+    raw?.modelId,
+    raw?.model,
+    raw?.id,
+    raw?.agent_id,
+    raw?.original_id
+  ) ?? "").trim();
   if (!id) return null;
   const name2 = String(firstDefined(raw?.model_parameters?.model_alias, raw?.model_name, raw?.name, raw?.title, raw?.description, id) ?? id);
   const contextWindow = finiteNumber2(firstDefined(raw?.context_window, raw?.contextWindow, raw?.context_length), 0);
@@ -1579,6 +1888,15 @@ function mergeModels(groups) {
   }
   return out;
 }
+var METER_LABELS = {
+  usageDataCodeCompletions: "\u4EE3\u7801\u8865\u5168\u989D\u5EA6",
+  usageDataChatMessages: "\u5BF9\u8BDD\u6D88\u606F\u989D\u5EA6",
+  usageTokenChatMessages: "\u5BF9\u8BDD token \u989D\u5EA6",
+  usageTotalPackageCredit: "\u5957\u9910\u79EF\u5206",
+  usageBasicPackageCredit: "\u57FA\u7840\u5305\u79EF\u5206",
+  usageOnDemandPackageCredit: "\u6309\u9700\u4ED8\u8D39\u79EF\u5206",
+  usageBonusPackageCredit: "\u8D60\u9001\u79EF\u5206"
+};
 var CodeArtsUpstreamClient = class {
   constructor(store, options = {}) {
     this.store = store;
@@ -1587,6 +1905,7 @@ var CodeArtsUpstreamClient = class {
     this.models = [];
     this.modelsFetchedAt = 0;
     this.modelWarnings = [];
+    this.usageCache = /* @__PURE__ */ new Map();
     this.sessionOpen = options.sessionOpen;
     this.sessionClose = options.sessionClose;
     this.clockNow = options.clockNow ?? (() => Date.now());
@@ -1595,6 +1914,13 @@ var CodeArtsUpstreamClient = class {
     if (baseUrl) this.baseUrl = String(baseUrl).replace(/\/$/, "");
     if (apiBase) this.apiBase = String(apiBase).replace(/\/$/, "");
     this.modelsFetchedAt = 0;
+  }
+  catalogStatus() {
+    return {
+      refreshedAtMs: this.modelsFetchedAt || void 0,
+      warnings: [...this.modelWarnings],
+      count: this.models.length
+    };
   }
   async signedFetch(url, init = {}, options = {}) {
     const credential = options.credential ?? await this.store.ensure();
@@ -1624,7 +1950,8 @@ var CodeArtsUpstreamClient = class {
     }
   }
   async refreshModels(force = false) {
-    if (!force && this.models.length && Date.now() - this.modelsFetchedAt < CATALOG_TTL_MS) return this.models;
+    const now = this.clockNow();
+    if (!force && this.models.length && now - this.modelsFetchedAt < CATALOG_TTL_MS) return this.models;
     const warnings = [];
     const groups = [];
     const read = async (url, includeHost = false, domainless = false) => {
@@ -1673,7 +2000,7 @@ var CodeArtsUpstreamClient = class {
     if (merged.length === 0) warnings.push("\u8BE5\u8D26\u53F7\u6CA1\u6709\u8FD4\u56DE\u4EFB\u4F55\u53EF\u7528\u6A21\u578B");
     this.models = merged;
     this.modelWarnings = warnings;
-    this.modelsFetchedAt = merged.length ? Date.now() : 0;
+    this.modelsFetchedAt = merged.length ? this.clockNow() : 0;
     if (merged.length === 0 && warnings.length) throw new Error(warnings[0]);
     return this.models;
   }
@@ -1684,74 +2011,101 @@ var CodeArtsUpstreamClient = class {
     }
     return this.models;
   }
-  async openSession() {
+  async openSession(context = {}) {
     if (typeof this.sessionOpen !== "function") return void 0;
-    const result = await this.sessionOpen({});
+    const result = await this.sessionOpen(context);
     const id = typeof result === "string" ? result : result?.id ?? result?.sessionId ?? result?.session_id;
     return id === void 0 || id === "" ? void 0 : String(id);
   }
-  async closeSession() {
+  async closeSession(context = {}) {
     if (typeof this.sessionClose !== "function") return;
     try {
-      await this.sessionClose({});
+      await this.sessionClose(context);
     } catch {
     }
   }
   creditRows(root) {
+    const now = this.clockNow();
     const rows = [];
     const seen = /* @__PURE__ */ new Set();
-    const add = (name2, remain, total, expireAt, unit = "\u79EF\u5206") => {
+    const add = (name2, remain, total, used, expireAt, unit = "\u79EF\u5206") => {
       const value = finiteNumber2(remain);
       if (!(value > 0)) return;
-      const totalValue = finiteNumber2(total);
+      const totalValue = finiteOptional(total);
+      const usedValue = finiteOptional(used);
       const row = {
         name: String(name2 ?? "\u79EF\u5206"),
-        remain: compact(value),
+        remain: value,
         startAt: null,
-        expireAt: validExpiry(expireAt) ? expireAt : void 0,
-        total: totalValue > 0 ? totalValue : void 0,
-        used: totalValue > 0 ? Math.max(0, totalValue - value) : void 0,
-        unit: String(unit)
+        expireAt: validExpiry(expireAt, now) ? expireAt : null,
+        total: totalValue !== void 0 && totalValue > 0 ? totalValue : value,
+        used: usedValue !== void 0 && usedValue >= 0 ? usedValue : totalValue && totalValue > value ? Math.max(0, totalValue - value) : 0,
+        unit: String(unit || "\u79EF\u5206")
       };
-      const key2 = row.name + ":" + row.remain + ":" + String(row.expireAt ?? "");
-      if (seen.has(key2)) return;
-      seen.add(key2);
+      const key = row.name + ":" + compact(row.remain) + ":" + String(row.expireAt ?? "");
+      if (seen.has(key)) return;
+      seen.add(key);
       rows.push(row);
     };
     const metrics = asArray(root.metrics ?? root.metric ?? root.data?.metrics);
-    const values = {};
+    const metricMap = /* @__PURE__ */ new Map();
     for (const metric of metrics) {
-      const key2 = String(firstDefined(metric?.key, metric?.name, metric?.code, "") ?? "");
+      const mName = String(firstDefined(metric?.name, metric?.key, metric?.code, "") ?? "").trim();
       const show = metric?.show !== false && metric?.show !== "false";
-      if (key2 && show) values[key2] = firstDefined(metric?.value, metric?.remain, metric?.amount, 0);
+      if (mName && show) metricMap.set(mName, metric);
     }
-    const get = (...keys) => {
-      for (const key2 of keys) if (values[key2] !== void 0 && finiteNumber2(values[key2]) > 0) return values[key2];
-      return firstDefined(root[key], root[key.replace(/([a-z])([A-Z])/g, "$1_$2").toLowerCase()]);
-    };
     const endDate = parseDateMs(firstDefined(root.end_date, root.endDate, root.subscription?.endDate, root.subscription?.end_date));
-    const fallbackExpiry = validExpiry(endDate) ? endDate : void 0;
-    const labels = {
-      usageDataCodeCompletions: "\u4EE3\u7801\u8865\u5168\u989D\u5EA6",
-      usageDataChatMessages: "\u5BF9\u8BDD\u6D88\u606F\u989D\u5EA6",
-      usageTokenChatMessages: "\u5BF9\u8BDD token \u989D\u5EA6",
-      usageBasicPackageCredit: "\u57FA\u7840\u5305\u79EF\u5206",
-      usageOnDemandPackageCredit: "\u6309\u9700\u4ED8\u8D39\u79EF\u5206",
-      usageBonusPackageCredit: "\u8D60\u9001\u79EF\u5206"
+    const fallbackExpiry = validExpiry(endDate, now) ? endDate : void 0;
+    let partsSum = 0;
+    let anyPart = false;
+    let totalRow = null;
+    for (const [mName, metric] of metricMap.entries()) {
+      const label = METER_LABELS[mName] || mName;
+      const remain = finiteOptional(firstDefined(metric.package_credit_remain, metric.remain, metric.creditRemaining, metric.value));
+      if (remain === void 0 || !(remain > 0)) continue;
+      const total = finiteOptional(firstDefined(metric.package_credit_amount, metric.total, metric.creditTotal));
+      const used = finiteOptional(firstDefined(metric.package_credit_used, metric.used, metric.creditUsed));
+      if (mName === "usageTotalPackageCredit") {
+        totalRow = { label, total, used, remain };
+        continue;
+      }
+      partsSum += remain;
+      anyPart = true;
+      add(label, remain, total, used, fallbackExpiry, "\u79EF\u5206");
+    }
+    const getRoot = (...keys) => {
+      for (const key of keys) {
+        const val = firstDefined(root[key], root[key.replace(/([a-z])([A-Z])/g, "$1_$2").toLowerCase()]);
+        if (val !== void 0 && val !== "") return val;
+      }
+      return void 0;
     };
-    for (const [key2, label] of Object.entries(labels)) add(label, get(key2), void 0, fallbackExpiry);
-    const totalRemain = finiteNumber2(get("usageTotalPackageCredit", "package_credit_remain", "creditRemain"));
-    const parts = ["usageBasicPackageCredit", "usageOnDemandPackageCredit", "usageBonusPackageCredit"].map((key2) => finiteNumber2(get(key2)));
-    const partsCount = ["usageBasicPackageCredit", "usageOnDemandPackageCredit", "usageBonusPackageCredit"].filter((key2) => finiteNumber2(get(key2)) > 0).length;
-    const duplicateTotal = partsCount > 0 && Math.abs(totalRemain - parts.reduce((a, b) => a + b, 0)) <= Math.max(Math.abs(totalRemain) * 1e-6, Number.EPSILON);
-    if (!duplicateTotal) {
-      const expiring = finiteNumber2(firstDefined(root.package_credit_expiring_amount, root.expiringAmount, values.package_credit_expiring_amount));
+    if (!anyPart) {
+      for (const [mName, label] of Object.entries(METER_LABELS)) {
+        if (mName === "usageTotalPackageCredit") continue;
+        const val = finiteOptional(getRoot(mName));
+        if (val !== void 0 && val > 0) {
+          partsSum += val;
+          anyPart = true;
+          add(label, val, void 0, void 0, fallbackExpiry, "\u79EF\u5206");
+        }
+      }
+    }
+    const totalRemain = totalRow ? totalRow.remain : finiteNumber2(getRoot("usageTotalPackageCredit", "package_credit_remain", "creditRemain"));
+    const duplicateTotal = anyPart && totalRemain > 0 && Math.abs(partsSum - totalRemain) <= Math.max(Math.abs(totalRemain) * 1e-6, Number.EPSILON);
+    const expiring = finiteNumber2(firstDefined(root.package_credit_expiring_amount, root.expiringAmount));
+    if (!duplicateTotal && totalRemain > 0) {
+      const expiry = expiring > 0 ? now + CREDIT_WINDOW_MS - ESTIMATE_GUARD_MS : fallbackExpiry;
       add(
         "\u5957\u9910\u79EF\u5206",
         totalRemain,
-        firstDefined(root.package_credit_total, root.creditTotal, values.package_credit_total),
-        expiring > 0 ? Date.now() + CREDIT_WINDOW_MS - ESTIMATE_GUARD_MS : fallbackExpiry
+        totalRow?.total ?? firstDefined(root.package_credit_total, root.creditTotal),
+        totalRow?.used,
+        expiry,
+        "\u79EF\u5206"
       );
+    } else if (expiring > 0) {
+      add("\u5373\u5C06\u5230\u671F\u79EF\u5206", expiring, expiring, 0, now + CREDIT_WINDOW_MS - ESTIMATE_GUARD_MS, "\u79EF\u5206");
     }
     for (const batch of asArray(root.creditBatches ?? root.credit_batches ?? root.batches ?? root.data?.creditBatches)) {
       const remain = finiteNumber2(firstDefined(batch.remain, batch.amount, batch.balance));
@@ -1760,38 +2114,97 @@ var CodeArtsUpstreamClient = class {
         String(firstDefined(batch.name, batch.title, "\u79EF\u5206\u6279\u6B21")),
         remain,
         firstDefined(batch.total, batch.totalAmount),
-        validExpiry(expireAt) ? expireAt : void 0,
+        firstDefined(batch.used),
+        expireAt,
         firstDefined(batch.unit, "\u79EF\u5206")
       );
     }
     return rows;
   }
-  async usage() {
+  getCachedUsage(accountId) {
+    if (!accountId) return void 0;
+    return this.usageCache.get(accountId);
+  }
+  clearUsageCache(accountId) {
+    if (accountId) this.usageCache.delete(accountId);
+    else this.usageCache.clear();
+  }
+  async usage(options = {}) {
+    const credential = options.credential ?? await this.store.ensure();
+    const accountId = credential.id || identityOf(credential);
+    const now = this.clockNow();
+    const cached = this.usageCache.get(accountId);
+    if (!options.force && cached && now - cached.atMs < CREDIT_CACHE_TTL_MS && cached.credits) {
+      return cached.credits;
+    }
     const url = this.baseUrl + STATISTICS_PATH;
-    const response = await this.signedFetch(url, { method: "GET" });
+    const response = await this.signedFetch(url, { method: "GET" }, { credential });
     if (!response.ok) {
       const text = (await response.text()).slice(0, 300);
-      throw new Error("CodeArts \u7EDF\u8BA1\u63A5\u53E3\u8FD4\u56DE HTTP " + response.status + "\uFF1A" + text);
+      const err = "CodeArts \u7EDF\u8BA1\u63A5\u53E3\u8FD4\u56DE HTTP " + response.status + "\uFF1A" + text;
+      this.usageCache.set(accountId, { atMs: now, error: err });
+      throw new Error(err);
     }
     const data = await this.readJsonResponse(response);
     const root = data?.data ?? data ?? {};
     const credits = this.creditRows(root);
-    const available = finiteNumber2(firstDefined(
+    const sumFromRows = credits.reduce((acc, row) => acc + finiteNumber2(row.remain), 0);
+    const rawAvailable = finiteNumber2(firstDefined(
       root.package_credit_remain,
       root.creditRemain,
       root.available,
-      root.metrics?.find?.((m) => m?.key === "package_credit_remain")?.value
+      asArray(root.metrics).find?.((m) => m?.key === "package_credit_remain" || m?.name === "usageTotalPackageCredit")?.package_credit_remain,
+      asArray(root.metrics).find?.((m) => m?.key === "package_credit_remain")?.value
     ));
-    return {
+    const available = sumFromRows > 0 ? sumFromRows : rawAvailable;
+    const pkg = root.package && typeof root.package === "object" ? root.package : null;
+    const planName = String(firstDefined(
+      pkg?.package_name_en,
+      pkg?.package_name_cn,
+      root.plan_name,
+      root.planName,
+      root.subscription?.planName
+    ) ?? "").trim();
+    const wallets = [];
+    for (const metric of asArray(root.metrics)) {
+      const mName = String(firstDefined(metric?.name, metric?.key, "") ?? "").trim();
+      if (!mName || metric?.show === false || metric?.show === "false") continue;
+      const remain = finiteOptional(metric.package_credit_remain);
+      const total = finiteOptional(metric.package_credit_amount);
+      const used = finiteOptional(metric.package_credit_used);
+      const usedTokens = finiteNumber2(metric.usage_token_num);
+      const allowance = finiteNumber2(metric.package_token_amount);
+      if (remain === void 0 && total === void 0 && usedTokens <= 0 && allowance <= 1) continue;
+      wallets.push({
+        name: mName,
+        label: METER_LABELS[mName] || mName,
+        remain: remain ?? Math.max(0, allowance - usedTokens),
+        total: total ?? (allowance > 1 ? allowance : void 0),
+        used: used ?? (usedTokens > 0 ? usedTokens : void 0),
+        unit: remain !== void 0 ? "\u79EF\u5206" : "token"
+      });
+    }
+    const expiringRows = credits.filter((r) => typeof r.expireAt === "number" && validExpiry(r.expireAt, now));
+    const expiring7dAmount = expiringRows.reduce((acc, r) => acc + finiteNumber2(r.remain), 0);
+    const nearestExpireAt = expiringRows.length ? Math.min(...expiringRows.map((r) => r.expireAt)) : null;
+    const snapshot2 = {
       available,
-      availableView: "\u53EF\u7528 " + compact(available) + " \u79EF\u5206",
-      planName: String(firstDefined(root.plan_name, root.planName, root.subscription?.planName) ?? ""),
+      availableView: available > 0 ? "\u53EF\u7528 " + compact(available) + " \u79EF\u5206" : "\u6682\u65E0\u53EF\u7528\u79EF\u5206",
+      planName,
       source: "account",
       credits,
-      sources: [{ id: identityOf(this.store.get() ?? {}), provider: PROVIDER, label: "\u8D26\u53F7\u4E3B\u989D\u5EA6", unit: "\u79EF\u5206" }],
-      wallets: asArray(root.wallets),
-      subscription: root.subscription ?? null
+      sources: [{ name: "account", label: "\u8D26\u53F7\u4E3B\u989D\u5EA6", remain: available, unit: "\u79EF\u5206" }],
+      wallets,
+      subscription: {
+        planName,
+        planCode: String(pkg?.spec_code ?? ""),
+        resetDate: String(root.end_date ?? "")
+      },
+      ...expiring7dAmount > 0 ? { expiring7dAmount } : {},
+      nearestExpireAt
     };
+    this.usageCache.set(accountId, { atMs: now, credits: snapshot2 });
+    return snapshot2;
   }
   async welfareCampaigns() {
     const url = this.apiBase + WELFARE_DELIVERY_PATH;
@@ -1803,20 +2216,45 @@ var CodeArtsUpstreamClient = class {
     const data = await this.readJsonResponse(response).catch(() => ({}));
     if (finiteNumber2(data?.code, -1) !== 0) return [];
     const rows = asArray(firstDefined(data?.data?.items, data?.data?.campaigns, data?.campaigns, data?.data));
-    return rows.map((row) => ({
-      id: String(firstDefined(row.campaignId, row.id) ?? ""),
-      kind: String(firstDefined(row.type, row.kind) ?? ""),
-      title: String(firstDefined(row.title, row.name) ?? ""),
-      claimable: Boolean(firstDefined(row.claimable, false)),
-      status: String(firstDefined(row.status, "")),
-      benefitAmount: finiteNumber2(firstDefined(row.benefitAmount, row.benefit_amount)),
-      benefitUnit: String(firstDefined(row.benefitUnit, row.benefit_unit, ""))
-    })).filter((row) => row.id);
+    return rows.map((row) => {
+      const id = String(firstDefined(row.campaignId, row.id) ?? "");
+      const kind = String(firstDefined(row.type, row.kind) ?? "");
+      return {
+        id,
+        campaignId: id,
+        kind,
+        type: kind,
+        title: String(firstDefined(row.title, row.name) ?? ""),
+        claimable: Boolean(firstDefined(row.claimable, false)),
+        status: String(firstDefined(row.status, "")),
+        benefitAmount: finiteNumber2(firstDefined(row.benefitAmount, row.benefit_amount)),
+        benefitUnit: String(firstDefined(row.benefitUnit, row.benefit_unit, ""))
+      };
+    }).filter((row) => row.id);
+  }
+  welfareLedgerSummary() {
+    const now = this.clockNow();
+    const dayKey = String(Math.floor((now + WELFARE_DAY_OFFSET_MS) / 864e5));
+    const ledger = readJson(ledgerPath(), null);
+    if (!ledger || ledger.version !== WELFARE_LEDGER_VERSION) {
+      return { todayAttempts: 0, maxAttempts: WELFARE_MAX_ATTEMPTS, day: dayKey };
+    }
+    const attempt = ledger.attempts?.[dayKey];
+    const lastAt = finiteNumber2(attempt?.lastAt || ledger.lastAttemptMs);
+    const nextEligibleAtMs = lastAt > 0 && now - lastAt < WELFARE_MIN_GAP_MS ? lastAt + WELFARE_MIN_GAP_MS : void 0;
+    return {
+      todayAttempts: finiteNumber2(attempt?.count),
+      maxAttempts: WELFARE_MAX_ATTEMPTS,
+      ...nextEligibleAtMs ? { nextEligibleAtMs } : {},
+      day: dayKey,
+      lastOutcome: ledger.lastOutcome || (ledger.accepted ? "Confirmed" : void 0)
+    };
   }
   async claim(campaignId) {
     const id = String(campaignId ?? "");
     if (!id) return "NotEligible";
-    const dayKey = String(Math.floor((Date.now() + WELFARE_DAY_OFFSET_MS) / 864e5));
+    const now = this.clockNow();
+    const dayKey = String(Math.floor((now + WELFARE_DAY_OFFSET_MS) / 864e5));
     const ledger = readJson(ledgerPath(), { version: WELFARE_LEDGER_VERSION, day: dayKey, attempts: {}, lastAttemptMs: 0, accepted: false, campaigns: {} });
     if (ledger.version !== WELFARE_LEDGER_VERSION || Number(ledger.day) > Number(dayKey)) {
       throw new Error("CodeArts \u798F\u5229\u53F0\u8D26\u7248\u672C\u65E0\u6548\uFF0C\u672A\u63D0\u4EA4\u9886\u53D6");
@@ -1824,17 +2262,18 @@ var CodeArtsUpstreamClient = class {
     ledger.attempts ??= {};
     ledger.campaigns ??= {};
     const attempt = ledger.attempts[dayKey] ?? { count: 0, lastAt: 0 };
-    if (finiteNumber2(attempt.count) >= WELFARE_MAX_ATTEMPTS || Date.now() - finiteNumber2(attempt.lastAt) < WELFARE_MIN_GAP_MS) {
+    if (finiteNumber2(attempt.count) >= WELFARE_MAX_ATTEMPTS || now - finiteNumber2(attempt.lastAt) < WELFARE_MIN_GAP_MS) {
       return "Skipped";
     }
     attempt.count = finiteNumber2(attempt.count) + 1;
-    attempt.lastAt = Date.now();
+    attempt.lastAt = now;
     ledger.attempts[dayKey] = attempt;
     ledger.day = dayKey;
-    ledger.lastAttemptMs = Date.now();
+    ledger.lastAttemptMs = now;
     ledger.accepted = false;
-    const idempotentKey = "claim_" + id + "_" + Date.now();
-    ledger.campaigns[idempotentKey] = { campaignId: id, idempotentKey, claimed: false, confirmed: false, createdAt: Date.now() };
+    ledger.lastOutcome = "Pending";
+    const idempotentKey = "claim_" + id + "_" + now;
+    ledger.campaigns[idempotentKey] = { campaignId: id, idempotentKey, claimed: false, confirmed: false, createdAt: now };
     atomicWrite(ledgerPath(), ledger);
     const claimResponse = await this.signedFetch(this.apiBase + WELFARE_CLAIM_PATH, {
       method: "POST",
@@ -1842,7 +2281,11 @@ var CodeArtsUpstreamClient = class {
       body: JSON.stringify({ campaignId: id, idempotentKey, channel: "IDE" })
     }, { includeHost: true, domainless: true });
     const claimJson = await this.readJsonResponse(claimResponse).catch(() => ({}));
-    if (finiteNumber2(claimJson?.code, -1) !== 0 || String(claimJson?.data?.campaignId ?? id) !== id) return "Skipped";
+    if (finiteNumber2(claimJson?.code, -1) !== 0 || String(claimJson?.data?.campaignId ?? id) !== id) {
+      ledger.lastOutcome = "Skipped";
+      atomicWrite(ledgerPath(), ledger);
+      return "Skipped";
+    }
     ledger.campaigns[idempotentKey].claimed = true;
     atomicWrite(ledgerPath(), ledger);
     const confirmResponse = await this.signedFetch(this.apiBase + WELFARE_CONFIRM_PATH, {
@@ -1851,15 +2294,22 @@ var CodeArtsUpstreamClient = class {
       body: JSON.stringify({ campaignId: id })
     }, { includeHost: true, domainless: true });
     const confirmJson = await this.readJsonResponse(confirmResponse).catch(() => ({}));
-    if (finiteNumber2(confirmJson?.code, -1) !== 0) return "Skipped";
+    if (finiteNumber2(confirmJson?.code, -1) !== 0) {
+      ledger.lastOutcome = "Skipped";
+      atomicWrite(ledgerPath(), ledger);
+      return "Skipped";
+    }
     ledger.campaigns[idempotentKey].confirmed = true;
     atomicWrite(ledgerPath(), ledger);
     const after = await this.welfareCampaigns();
     const row = after.find((item) => item.id === id);
     if (!row || row.claimable || !["CONFIRMED", "CONSUMED"].includes(row.status)) {
+      ledger.lastOutcome = "Pending";
+      atomicWrite(ledgerPath(), ledger);
       return "Pending";
     }
     ledger.accepted = true;
+    ledger.lastOutcome = "Confirmed";
     atomicWrite(ledgerPath(), ledger);
     return "Confirmed";
   }
@@ -1868,15 +2318,25 @@ var CodeArtsUpstreamClient = class {
 // src/index.ts
 var Config = Schema.object({
   enabled: Schema.boolean().default(true).description("Enable the CodeArts provider route").volatile(),
-  baseUrl: Schema.string().default("https://snap-access.cn-north-4.myhuaweicloud.com").description("CodeArts gateway base URL").volatile(),
-  apiBase: Schema.string().default("https://opengw.developer.huaweicloud.com").description("CodeArts resource API base URL").volatile(),
+  baseUrl: Schema.string().default(BASE_URL).description("CodeArts gateway base URL").volatile(),
+  apiBase: Schema.string().default(RESOURCE_URL).description("CodeArts resource API base URL").volatile(),
   showComposerCredits: Schema.boolean().default(true).description("Show a compact credit pill when credits are available").volatile(),
+  composerDockPosition: Schema.string().default("composer").description("Where to show the composer credit pill: composer or dock").volatile(),
   pollIntervalSec: Schema.number().default(300).description("Credit status poll interval in seconds").volatile(),
+  sidebarPanelEnabled: Schema.boolean().default(false).description("Show an independent CodeArts entry in the left sidebar").volatile(),
+  iconStyle: Schema.string().default("color").description("Plugin icon style: color or mono").volatile(),
   stripHarnessIdentity: Schema.boolean().default(true).description("Avoid sending foreign agent identities to CodeArts").volatile(),
+  poolFailoverEnabled: Schema.boolean().default(false).description("Try fallback saved accounts if active account stream fails").volatile(),
   sessionOpenCapability: Schema.string().default("").description("Optional host capability name used to open a CodeArts session").volatile(),
   sessionCloseCapability: Schema.string().default("").description("Optional host capability name used to close a CodeArts session").volatile(),
   credentialRefreshCapability: Schema.string().default("").description("Optional host capability name used to refresh CodeArts credentials").volatile(),
-  shimToken: Schema.string().default("").description("Bearer token required by the loopback OpenAI-compatible shim").volatile()
+  shimToken: Schema.string().default("").description("Bearer token required by the loopback OpenAI-compatible shim").volatile(),
+  visibleModelIds: Schema.array(Schema.string()).default([]).description("Explicit list of visible CodeArts model IDs").volatile(),
+  visibleModelsExplicit: Schema.boolean().default(false).description("Whether visibleModelIds has been explicitly configured").volatile(),
+  imageModelIds: Schema.array(Schema.string()).default([]).description("Model IDs with image input enabled").volatile(),
+  imageSelectionExplicit: Schema.boolean().default(false).description("Whether imageModelIds has been explicitly configured").volatile(),
+  defaultEfforts: Schema.dict(Schema.string()).default({}).description("Per-model default reasoning effort").volatile(),
+  contextOverrides: Schema.dict(Schema.number()).default({}).description("Per-model context window budget overrides").volatile()
 }).description("CodeArts connection settings");
 var inject = ["llm", "settings"];
 function settingsNamespaceOf(ctx) {
@@ -1894,7 +2354,7 @@ function unwrap(value) {
   if (Array.isArray(value)) return value.map(unwrap);
   if (value && typeof value === "object") {
     const out = {};
-    for (const [key2, item] of Object.entries(value)) out[key2] = unwrap(item);
+    for (const [key, item] of Object.entries(value)) out[key] = unwrap(item);
     return out;
   }
   return value;
@@ -1910,10 +2370,107 @@ async function readBody(req) {
   if (chunks.length === 0) return {};
   return JSON.parse(Buffer.concat(chunks).toString("utf8"));
 }
-async function apply(ctx, initialConfig) {
+function queryParam(req, key) {
+  try {
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    return url.searchParams.get(key) ?? "";
+  } catch {
+    return "";
+  }
+}
+function capabilitiesFromConfig(cfg) {
+  const rawEfforts = cfg.defaultEfforts && typeof cfg.defaultEfforts === "object" ? cfg.defaultEfforts : {};
+  const defaultEfforts = {};
+  for (const [k, v] of Object.entries(rawEfforts)) {
+    if (typeof v === "string" && v.trim() !== "") {
+      const norm = v.trim().toLowerCase();
+      defaultEfforts[k] = norm === "none" ? "off" : norm;
+    }
+  }
+  const rawCtx = cfg.contextOverrides && typeof cfg.contextOverrides === "object" ? cfg.contextOverrides : {};
+  const contextOverrides = {};
+  for (const [k, v] of Object.entries(rawCtx)) {
+    const num = Number(v);
+    if (Number.isFinite(num) && num > 0) contextOverrides[k] = Math.round(num);
+  }
+  return {
+    showComposerCredits: cfg.showComposerCredits !== false,
+    composerDockPosition: cfg.composerDockPosition === "dock" ? "dock" : "composer",
+    pollIntervalSec: typeof cfg.pollIntervalSec === "number" && cfg.pollIntervalSec >= 30 ? cfg.pollIntervalSec : 300,
+    sidebarPanelEnabled: cfg.sidebarPanelEnabled === true,
+    iconStyle: cfg.iconStyle === "mono" ? "mono" : "color",
+    stripHarnessIdentity: cfg.stripHarnessIdentity !== false,
+    poolFailoverEnabled: cfg.poolFailoverEnabled === true,
+    baseUrl: String(cfg.baseUrl || BASE_URL).replace(/\/$/, ""),
+    apiBase: String(cfg.apiBase || RESOURCE_URL).replace(/\/$/, ""),
+    sessionOpenCapability: String(cfg.sessionOpenCapability || ""),
+    sessionCloseCapability: String(cfg.sessionCloseCapability || ""),
+    credentialRefreshCapability: String(cfg.credentialRefreshCapability || ""),
+    shimTokenConfigured: Boolean(cfg.shimToken || process.env.DSH_CODEARTS_SHIM_TOKEN),
+    imageModelIds: Array.isArray(cfg.imageModelIds) ? cfg.imageModelIds.map(String) : [],
+    defaultEfforts,
+    contextOverrides
+  };
+}
+function toPublicModels(rawModels, caps) {
+  const imageIds = caps.imageModelIds;
+  return (Array.isArray(rawModels) ? rawModels : []).map((model) => {
+    const overrideCtx = caps.contextOverrides[model.id];
+    const baseCtx = Number(model.contextWindow || 0);
+    const contextWindow = typeof overrideCtx === "number" && overrideCtx > 0 ? baseCtx > 0 ? Math.min(baseCtx, overrideCtx) : overrideCtx : baseCtx;
+    const defaultEffort = caps.defaultEfforts[model.id] ?? "";
+    return {
+      id: model.id,
+      name: model.name || model.id,
+      source: model.source || "builtin",
+      benefit: Boolean(model.benefit || model.source === "benefit"),
+      contextWindow,
+      maxTokens: Number(model.maxOutputTokens || 0),
+      vision: imageIds.length ? imageIds.includes(model.id) : Boolean(model.supportsImages),
+      toolCall: model.supportsToolCall !== false,
+      reasoning: true,
+      efforts: ["off", "low", "medium", "high", "max"],
+      ...defaultEffort ? { defaultEffort } : {},
+      ...model.description ? { description: model.description } : {}
+    };
+  });
+}
+function apply(ctx, initialConfig) {
   let config = unwrap(initialConfig ?? {});
   const settingsNs = settingsNamespaceOf(ctx);
   const store = new CodeArtsCredentialStore();
+  const probeStore = /* @__PURE__ */ new Map();
+  const getSettings = () => {
+    try {
+      return ctx?.get?.("settings") ?? ctx?.settings;
+    } catch {
+      return void 0;
+    }
+  };
+  const readLiveConfig = () => {
+    try {
+      const settings = getSettings();
+      const row = settings?.describe?.()?.find?.((item) => item?.ns === settingsNs);
+      if (row?.value && typeof row.value === "object") {
+        config = { ...config, ...unwrap(row.value) };
+      }
+    } catch {
+    }
+    return config;
+  };
+  const writeConfigPatch = async (patch) => {
+    const next = { ...readLiveConfig(), ...patch };
+    const settings = getSettings();
+    if (typeof settings?.update === "function") {
+      await settings.update(settingsNs, patch);
+    } else if (typeof settings?.mutate === "function") {
+      await settings.mutate(settingsNs, (cur) => ({ ...cur && typeof cur === "object" ? cur : {}, ...patch }), void 0);
+    } else if (typeof settings?.set === "function") {
+      await settings.set(settingsNs, next);
+    }
+    config = next;
+    return config;
+  };
   const hostCall = async (capability, params) => {
     if (typeof capability !== "string" || capability === "") return void 0;
     const host = ctx?.host ?? ctx?.runtime ?? globalThis;
@@ -1928,18 +2485,46 @@ async function apply(ctx, initialConfig) {
     baseUrl: config.baseUrl,
     apiBase: config.apiBase,
     clockNow: () => Date.now(),
-    sessionOpen: () => hostCall(config.sessionOpenCapability, {}),
-    sessionClose: () => hostCall(config.sessionCloseCapability, {})
+    sessionOpen: () => hostCall(readLiveConfig().sessionOpenCapability, {}),
+    sessionClose: () => hostCall(readLiveConfig().sessionCloseCapability, {})
   });
+  const getPreferences = () => {
+    const live = readLiveConfig();
+    return {
+      enabled: live.enabled !== false,
+      visibleModelIds: Array.isArray(live.visibleModelIds) ? live.visibleModelIds.map(String) : [],
+      visibleModelsExplicit: live.visibleModelsExplicit === true,
+      imageModelIds: Array.isArray(live.imageModelIds) ? live.imageModelIds.map(String) : [],
+      imageSelectionExplicit: live.imageSelectionExplicit === true,
+      defaultEfforts: capabilitiesFromConfig(live).defaultEfforts,
+      contextOverrides: capabilitiesFromConfig(live).contextOverrides,
+      poolFailoverEnabled: live.poolFailoverEnabled === true
+    };
+  };
   const adapter = new CodeArtsAdapter(client, {
-    stripHarnessIdentity: config.stripHarnessIdentity
+    stripHarnessIdentity: config.stripHarnessIdentity,
+    getPreferences
   });
   const disposers = [];
-  try {
-    await client.refreshModels();
-    adapter.setModels(client.models);
-  } catch {
-  }
+  const refreshCatalogBackground = () => {
+    if (!store.get()) return;
+    void client.refreshModels().then(() => {
+      adapter.setModels(client.models);
+      refreshModelDiscovery();
+    }).catch((error) => {
+      recordFailure(error);
+    });
+  };
+  const refreshModelDiscovery = () => {
+    try {
+      ctx.llm?.refreshModelDiscovery?.(settingsNs);
+    } catch {
+    }
+    try {
+      ctx.emit?.("llm/models-updated", { provider: PROVIDER });
+    } catch {
+    }
+  };
   const disposeHandle = (handle) => {
     try {
       if (typeof handle === "function") handle();
@@ -1969,23 +2554,123 @@ async function apply(ctx, initialConfig) {
   let discoveryHandle;
   if (typeof ctx.llm?.registerModelDiscovery === "function") {
     discoveryHandle = ctx.llm.registerModelDiscovery(settingsNs, async (request) => {
-      if (config.enabled === false) return [];
+      const live = readLiveConfig();
+      if (live.enabled === false) return [];
       if (request?.provider && request.provider !== PROVIDER) return [];
-      await client.listModels();
-      return client.models.map((model) => ({
+      if (store.get()) {
+        await client.listModels();
+      }
+      const decorated = await adapter.listModels();
+      return decorated.map((model) => ({
         id: model.id,
         name: model.name,
         provider: PROVIDER,
-        badge: model.benefit ? "\u798F\u5229" : void 0
+        ...model.contextWindow ? { contextWindow: model.contextWindow } : {},
+        ...model.maxOutputTokens ? { maxTokens: model.maxOutputTokens } : {},
+        inputModalities: model.supportsImages ? ["text", "image"] : ["text"],
+        ...model.benefit ? { badge: "\u798F\u5229" } : {},
+        reasoning: {
+          supportedEfforts: ["off", "low", "medium", "high", "max"],
+          canDisableThinking: true,
+          ...model.defaultEffort ? { defaultEffort: model.defaultEffort } : {}
+        }
       }));
     });
   }
   disposers.push(() => disposeHandle(discoveryHandle));
+  const buildSnapshot = async (options = {}) => {
+    const live = readLiveConfig();
+    const caps = capabilitiesFromConfig(live);
+    const active = store.get();
+    const activeId = active ? active.id || identityOf(active) : void 0;
+    let credits;
+    let creditsError;
+    let campaigns = [];
+    let campaignsError;
+    if (active) {
+      if (options.refresh || options.detail) {
+        try {
+          credits = await client.usage({ force: Boolean(options.refresh) });
+        } catch (error) {
+          creditsError = safeErrorMessage(error);
+          recordFailure(creditsError);
+        }
+      } else {
+        const cached = client.getCachedUsage(activeId);
+        if (cached?.credits) credits = cached.credits;
+        else if (cached?.error) creditsError = cached.error;
+      }
+      if (options.detail || options.refresh) {
+        try {
+          await client.listModels(Boolean(options.refresh));
+          adapter.setModels(client.models);
+        } catch (error) {
+          recordFailure(error);
+        }
+        try {
+          campaigns = await client.welfareCampaigns();
+        } catch (error) {
+          campaignsError = safeErrorMessage(error);
+        }
+      }
+    }
+    const accounts = store.listAccounts().map((acc) => {
+      const cached = client.getCachedUsage(acc.id);
+      return {
+        ...acc,
+        ...acc.current && credits ? { credits } : cached?.credits ? { credits: cached.credits } : {},
+        ...acc.current && creditsError ? { creditsError } : cached?.error ? { creditsError: cached.error } : {}
+      };
+    });
+    const models = toPublicModels(client.models, caps);
+    const visibleModelsExplicit = live.visibleModelsExplicit === true;
+    const rawVisible = Array.isArray(live.visibleModelIds) ? live.visibleModelIds.map(String) : [];
+    const visibleModelIds = visibleModelsExplicit ? rawVisible : models.map((m) => m.id);
+    const statusValue = !active ? "signed-out" : creditsError || active.needsRelogin ? "error" : "signed-in";
+    const cat = client.catalogStatus();
+    const probes = {};
+    for (const [k, v] of probeStore.entries()) probes[k] = v;
+    return {
+      plugin: name,
+      version: PLUGIN_VERSION,
+      providerId: PROVIDER,
+      origin: caps.baseUrl,
+      apiBase: caps.apiBase,
+      enabled: live.enabled !== false,
+      status: statusValue,
+      ...activeId ? { activeAccountId: activeId } : {},
+      ...active ? { activeAccountName: displayNameOf(active) } : {},
+      accounts,
+      desktopCandidates: store.discoverDesktopCandidates(),
+      ...credits ? { credits } : {},
+      ...creditsError ? { creditsError } : {},
+      models,
+      visibleModelIds,
+      visibleModelsExplicit,
+      imageSelectionExplicit: live.imageSelectionExplicit === true,
+      ...cat.refreshedAtMs ? { catalogRefreshedAtMs: cat.refreshedAtMs } : {},
+      catalogWarnings: cat.warnings,
+      probes,
+      welfare: {
+        campaigns,
+        ...campaignsError ? { campaignsError } : {},
+        ...client.welfareLedgerSummary()
+      },
+      capabilities: caps,
+      hostCapabilities: {
+        sessionOpenConfigured: Boolean(caps.sessionOpenCapability),
+        sessionCloseConfigured: Boolean(caps.sessionCloseCapability),
+        credentialRefreshConfigured: Boolean(caps.credentialRefreshCapability)
+      },
+      recentFailures: readFailures(),
+      logs: readLogs(60)
+    };
+  };
   const status = () => ({
     plugin: name,
     version: PLUGIN_VERSION,
     provider: PROVIDER,
-    enabled: config.enabled !== false,
+    enabled: readLiveConfig().enabled !== false,
     configured: Boolean(store.get()),
     credential: store.view(),
     models: client.models.map((model) => model.id)
@@ -1993,6 +2678,7 @@ async function apply(ctx, initialConfig) {
   if (typeof ctx.inject === "function") {
     const disposeWeb = ctx.inject(["webServer"], (injected) => {
       const server = injected.webServer;
+      const routeDisposers = [];
       const register = (routePath, handler) => {
         if (typeof server?.register !== "function") return () => {
         };
@@ -2008,41 +2694,218 @@ async function apply(ctx, initialConfig) {
         try {
           json2(res, 200, await fn(req, res));
         } catch (error) {
-          json2(res, 500, { error: { message: safeErrorMessage(error) } });
+          const msg = safeErrorMessage(error);
+          recordFailure(msg);
+          json2(res, 400, { error: msg, message: msg });
         }
       };
       const routes = [
         [ROUTE_PREFIX + "/status", jsonHandler(() => status())],
+        [ROUTE_PREFIX + "/snapshot", jsonHandler(async (req) => {
+          const detail = queryParam(req, "detail") === "1";
+          const refresh = queryParam(req, "refresh") === "1";
+          return buildSnapshot({ detail, refresh });
+        })],
+        [ROUTE_PREFIX + "/toggle", jsonHandler(async (req) => {
+          const body = await readBody(req);
+          const enabled = Boolean(body.enabled);
+          await writeConfigPatch({ enabled });
+          refreshModelDiscovery();
+          logInfo("provider toggled:", enabled);
+          return buildSnapshot({ detail: true });
+        })],
         [ROUTE_PREFIX + "/credential", jsonHandler(async (req) => {
           if (req.method === "GET") return store.view();
-          return store.set(await readBody(req));
+          const saved = store.set(await readBody(req), { source: "manual" });
+          client.clearUsageCache();
+          refreshModelDiscovery();
+          logInfo("credential saved:", saved.identity);
+          return saved;
         })],
-        [ROUTE_PREFIX + "/credential/refresh", jsonHandler(() => store.refresh())],
+        [ROUTE_PREFIX + "/credential/refresh", jsonHandler(async () => {
+          const refreshed = await store.refresh();
+          client.clearUsageCache(refreshed.identity);
+          logInfo("credential refreshed:", refreshed.identity);
+          return { ok: true, credential: refreshed, snapshot: await buildSnapshot({ detail: true, refresh: true }) };
+        })],
+        [ROUTE_PREFIX + "/accounts/import", jsonHandler(async (req) => {
+          const body = await readBody(req);
+          const input = body.raw ?? body.text ?? body;
+          const saved = store.set(input, { source: "manual" });
+          client.clearUsageCache(saved.identity);
+          try {
+            await client.refreshModels(true);
+            adapter.setModels(client.models);
+          } catch {
+          }
+          refreshModelDiscovery();
+          logInfo("account imported:", saved.identity);
+          return { ok: true, credential: saved, snapshot: await buildSnapshot({ detail: true, refresh: true }) };
+        })],
+        [ROUTE_PREFIX + "/accounts/desktop", jsonHandler(async (req) => {
+          const body = await readBody(req);
+          const saved = store.importDesktopAuth(body.key);
+          client.clearUsageCache(saved.identity);
+          try {
+            await client.refreshModels(true);
+            adapter.setModels(client.models);
+          } catch {
+          }
+          refreshModelDiscovery();
+          logInfo("desktop account imported:", saved.identity);
+          return { ok: true, credential: saved, snapshot: await buildSnapshot({ detail: true, refresh: true }) };
+        })],
+        [ROUTE_PREFIX + "/accounts/select", jsonHandler(async (req) => {
+          const body = await readBody(req);
+          const selected = store.selectAccount(String(body.id || ""));
+          refreshModelDiscovery();
+          logInfo("account selected:", selected.identity);
+          return { ok: true, credential: selected, snapshot: await buildSnapshot({ detail: true, refresh: true }) };
+        })],
+        [ROUTE_PREFIX + "/accounts/remove", jsonHandler(async (req) => {
+          const body = await readBody(req);
+          const targetId = String(body.id || "");
+          store.removeAccount(targetId);
+          client.clearUsageCache(targetId);
+          refreshModelDiscovery();
+          logInfo("account removed:", targetId);
+          return { ok: true, snapshot: await buildSnapshot({ detail: true }) };
+        })],
         [ROUTE_PREFIX + "/models", jsonHandler(async (req) => {
           const body = await readBody(req);
           client.models = await client.listModels(Boolean(body.force));
           adapter.setModels(client.models);
           return client.models;
         })],
-        [ROUTE_PREFIX + "/usage", jsonHandler(() => client.usage())],
-        [ROUTE_PREFIX + "/welfare", jsonHandler(async (req) => {
-          if (req.method === "GET") return client.welfareCampaigns();
-          const body = await readBody(req);
-          return client.claim(body.id);
+        [ROUTE_PREFIX + "/models/refresh", jsonHandler(async () => {
+          await client.refreshModels(true);
+          adapter.setModels(client.models);
+          refreshModelDiscovery();
+          logInfo("models refreshed:", client.models.length);
+          return { ok: true, snapshot: await buildSnapshot({ detail: true }) };
         })],
-        [ROUTE_PREFIX + "/shim/v1/models", (req, res) => handleLoopbackRequest(req, res, { adapter, bearerToken: config.shimToken || process.env.DSH_CODEARTS_SHIM_TOKEN })],
-        [ROUTE_PREFIX + "/shim/v1/chat/completions", (req, res) => handleLoopbackRequest(req, res, { adapter, bearerToken: config.shimToken || process.env.DSH_CODEARTS_SHIM_TOKEN })]
+        [ROUTE_PREFIX + "/models/save", jsonHandler(async (req) => {
+          const body = await readBody(req);
+          const patch = {};
+          if (Array.isArray(body.visibleModelIds)) {
+            patch.visibleModelIds = body.visibleModelIds.map(String);
+            patch.visibleModelsExplicit = true;
+          }
+          if (Array.isArray(body.imageModelIds)) {
+            patch.imageModelIds = body.imageModelIds.map(String);
+            patch.imageSelectionExplicit = true;
+          }
+          if (body.defaultEfforts && typeof body.defaultEfforts === "object") {
+            const clean = {};
+            for (const [k, v] of Object.entries(body.defaultEfforts)) {
+              if (typeof v === "string" && v.trim() !== "") clean[k] = v.trim().toLowerCase();
+            }
+            patch.defaultEfforts = clean;
+          }
+          if (body.contextOverrides && typeof body.contextOverrides === "object") {
+            const cleanCtx = {};
+            for (const [k, v] of Object.entries(body.contextOverrides)) {
+              const num = Number(v);
+              if (Number.isFinite(num) && num > 0) cleanCtx[k] = Math.round(num);
+            }
+            patch.contextOverrides = cleanCtx;
+          }
+          await writeConfigPatch(patch);
+          refreshModelDiscovery();
+          logInfo("models config saved");
+          return { ok: true, snapshot: await buildSnapshot({ detail: true }) };
+        })],
+        [ROUTE_PREFIX + "/models/probe", jsonHandler(async (req) => {
+          const body = await readBody(req);
+          const modelId = String(body.modelId || "");
+          if (!modelId) throw new Error("\u7F3A\u5C11 modelId");
+          const result = await adapter.probeModel(modelId, body.speedtest === true);
+          probeStore.set(modelId, result);
+          if (!result.ok && result.error) recordFailure(modelId + ": " + result.error);
+          return { ok: result.ok, probe: result, snapshot: await buildSnapshot() };
+        })],
+        [ROUTE_PREFIX + "/models/probe-batch", jsonHandler(async (req) => {
+          const body = await readBody(req);
+          const mode = String(body.mode || "enabled");
+          const speedtest = mode === "speedtest" || body.speedtest === true;
+          const live = readLiveConfig();
+          const allIds = client.models.map((m) => m.id);
+          const targetIds = mode === "all" ? allIds : live.visibleModelsExplicit && Array.isArray(live.visibleModelIds) ? allIds.filter((id) => live.visibleModelIds.includes(id)) : allIds;
+          const results = [];
+          for (const modelId of targetIds) {
+            const resProbe = await adapter.probeModel(modelId, speedtest);
+            probeStore.set(modelId, resProbe);
+            if (!resProbe.ok && resProbe.error) recordFailure(modelId + ": " + resProbe.error);
+            results.push(resProbe);
+          }
+          return { ok: true, results, snapshot: await buildSnapshot() };
+        })],
+        [ROUTE_PREFIX + "/usage", jsonHandler(() => client.usage({ force: true }))],
+        [ROUTE_PREFIX + "/welfare", jsonHandler(async (req) => {
+          if (req.method === "GET") {
+            const campaigns = await client.welfareCampaigns();
+            return { campaigns, ...client.welfareLedgerSummary() };
+          }
+          const body = await readBody(req);
+          return client.claim(body.id ?? body.campaignId);
+        })],
+        [ROUTE_PREFIX + "/welfare/claim", jsonHandler(async (req) => {
+          const body = await readBody(req);
+          let targetId = String(body.campaignId ?? body.id ?? "");
+          if (!targetId) {
+            const list = await client.welfareCampaigns();
+            const firstClaimable = list.find((item) => item.claimable) ?? list[0];
+            targetId = firstClaimable?.id ?? "";
+          }
+          const outcome = await client.claim(targetId);
+          client.clearUsageCache();
+          logInfo("welfare claim outcome:", outcome);
+          return { ok: outcome === "Confirmed", outcome, snapshot: await buildSnapshot({ detail: true, refresh: true }) };
+        })],
+        [ROUTE_PREFIX + "/capabilities/save", jsonHandler(async (req) => {
+          const body = await readBody(req);
+          const patch = {};
+          if (typeof body.showComposerCredits === "boolean") patch.showComposerCredits = body.showComposerCredits;
+          if (body.composerDockPosition === "dock" || body.composerDockPosition === "composer") patch.composerDockPosition = body.composerDockPosition;
+          if (typeof body.pollIntervalSec === "number" && Number.isFinite(body.pollIntervalSec)) {
+            patch.pollIntervalSec = Math.max(30, Math.min(3600, Math.round(body.pollIntervalSec)));
+          }
+          if (typeof body.sidebarPanelEnabled === "boolean") patch.sidebarPanelEnabled = body.sidebarPanelEnabled;
+          if (body.iconStyle === "mono" || body.iconStyle === "color") patch.iconStyle = body.iconStyle;
+          if (typeof body.stripHarnessIdentity === "boolean") patch.stripHarnessIdentity = body.stripHarnessIdentity;
+          if (typeof body.poolFailoverEnabled === "boolean") patch.poolFailoverEnabled = body.poolFailoverEnabled;
+          if (typeof body.baseUrl === "string" && body.baseUrl.trim()) patch.baseUrl = body.baseUrl.trim().replace(/\/$/, "");
+          if (typeof body.apiBase === "string" && body.apiBase.trim()) patch.apiBase = body.apiBase.trim().replace(/\/$/, "");
+          if (typeof body.sessionOpenCapability === "string") patch.sessionOpenCapability = body.sessionOpenCapability.trim();
+          if (typeof body.sessionCloseCapability === "string") patch.sessionCloseCapability = body.sessionCloseCapability.trim();
+          if (typeof body.credentialRefreshCapability === "string") patch.credentialRefreshCapability = body.credentialRefreshCapability.trim();
+          if (typeof body.shimToken === "string") patch.shimToken = body.shimToken;
+          const updated = await writeConfigPatch(patch);
+          client.setBases(updated.baseUrl, updated.apiBase);
+          if (updated.credentialRefreshCapability) {
+            globalThis.__codeartsHostCredentialRefresh = (params) => hostCall(updated.credentialRefreshCapability, params);
+          } else if (globalThis.__codeartsHostCredentialRefresh) {
+            delete globalThis.__codeartsHostCredentialRefresh;
+          }
+          logInfo("capabilities saved");
+          return buildSnapshot({ detail: true });
+        })],
+        [ROUTE_PREFIX + "/shim/v1/models", (req, res) => handleLoopbackRequest(req, res, { adapter, bearerToken: readLiveConfig().shimToken || process.env.DSH_CODEARTS_SHIM_TOKEN })],
+        [ROUTE_PREFIX + "/shim/v1/chat/completions", (req, res) => handleLoopbackRequest(req, res, { adapter, bearerToken: readLiveConfig().shimToken || process.env.DSH_CODEARTS_SHIM_TOKEN })]
       ];
-      for (const [routePath, handler] of routes) disposers.push(register(routePath, handler));
+      for (const [routePath, handler] of routes) routeDisposers.push(register(routePath, handler));
       return () => {
+        for (const handle of routeDisposers) disposeHandle(handle);
+        routeDisposers.length = 0;
       };
     });
-    if (typeof disposeWeb === "function") disposers.push(disposeWeb);
+    if (disposeWeb !== void 0) disposers.push(() => disposeHandle(disposeWeb));
   }
-  const persistPath = async (ops) => {
-    if (typeof ctx.settings?.mutate === "function") await ctx.settings.mutate(settingsNs, ops, void 0);
-    else if (typeof ctx.settings?.set === "function") await ctx.settings.set(settingsNs, config);
-  };
+  refreshCatalogBackground();
+  ctx.effect?.(() => () => {
+    for (const dispose of disposers.splice(0)) disposeHandle(dispose);
+    if (globalThis.__codeartsHostCredentialRefresh) delete globalThis.__codeartsHostCredentialRefresh;
+  });
   if (typeof ctx.on === "function") {
     ctx.on("loader/volatile-update", () => {
       try {
@@ -2052,19 +2915,32 @@ async function apply(ctx, initialConfig) {
         if (config.credentialRefreshCapability) {
           globalThis.__codeartsHostCredentialRefresh = (params) => hostCall(config.credentialRefreshCapability, params);
         }
+        refreshModelDiscovery();
       } catch {
       }
     });
     ctx.on("dispose", () => {
-      for (const dispose of disposers) dispose();
+      for (const dispose of disposers.splice(0)) disposeHandle(dispose);
       if (globalThis.__codeartsHostCredentialRefresh) delete globalThis.__codeartsHostCredentialRefresh;
     });
   }
   return;
 }
 export {
+  CodeArtsAdapter,
+  CodeArtsCredentialStore,
+  CodeArtsUpstreamClient,
   Config,
   apply,
+  buildUpstreamPayload,
+  canonicalQueryOf,
+  canonicalUriOf,
+  hostIsLoopback,
   inject,
-  name
+  name,
+  normalizeCredential,
+  originIsLoopback,
+  redactCredential,
+  safeErrorMessage,
+  signRequest
 };

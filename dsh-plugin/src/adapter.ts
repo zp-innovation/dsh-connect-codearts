@@ -15,7 +15,7 @@ import {
   UPSTREAM_PLUGIN_VERSION,
 } from './constants.js';
 import { sha256Hex, signRequest } from './signing.js';
-import { safeErrorMessage } from './store.js';
+import { safeErrorMessage, sessionIdentityOf } from './store.js';
 
 function reasoningIsOff(value) {
   return value === 'off' || value === 'none';
@@ -99,6 +99,43 @@ export class CodeArtsAdapter {
     this.models = Array.isArray(models) ? models : [];
   }
 
+  prefs() {
+    if (typeof this.options.getPreferences === 'function') {
+      try {
+        return this.options.getPreferences() ?? {};
+      } catch {}
+    }
+    return {};
+  }
+
+  decorateModel(model) {
+    const prefs = this.prefs();
+    const imageIds = Array.isArray(prefs.imageModelIds) ? prefs.imageModelIds : [];
+    const supportsImages = prefs.imageSelectionExplicit
+      ? imageIds.includes(model.id)
+      : Boolean(model.supportsImages);
+    const rawCtx = finiteNumber(model.contextWindow, 0);
+    const overrideCtx = prefs.contextOverrides?.[model.id];
+    const contextWindow = typeof overrideCtx === 'number' && overrideCtx > 0
+      ? (rawCtx > 0 ? Math.min(rawCtx, overrideCtx) : overrideCtx)
+      : (rawCtx > 0 ? rawCtx : undefined);
+    const defaultEffort = prefs.defaultEfforts?.[model.id];
+    return {
+      id: model.id,
+      name: model.name,
+      provider: PROVIDER,
+      description: model.description,
+      contextWindow,
+      maxOutputTokens: model.maxOutputTokens,
+      supportsImages,
+      supportsToolCall: model.supportsToolCall,
+      source: model.source,
+      benefit: model.benefit,
+      credits: model.credits,
+      ...(defaultEffort ? { defaultEffort } : {}),
+    };
+  }
+
   providerInfo(provider) {
     return { id: provider, name: PROVIDER_DISPLAY_NAME };
   }
@@ -108,18 +145,13 @@ export class CodeArtsAdapter {
   imageRequestTarget(provider, model, image) { return { width: image.width, height: image.height, maxBytes: image.bytes }; }
 
   async listModels() {
-    return this.client.models.filter(model => model.display_enabled !== false).map(model => ({
-      id: model.id,
-      name: model.name,
-      provider: PROVIDER,
-      description: model.description,
-      contextWindow: model.contextWindow,
-      maxOutputTokens: model.maxOutputTokens,
-      supportsImages: model.supportsImages,
-      supportsToolCall: model.supportsToolCall,
-      benefit: model.benefit,
-      credits: model.credits,
-    }));
+    const prefs = this.prefs();
+    if (prefs.enabled === false) return [];
+    const baseList = this.client.models.filter(model => model.display_enabled !== false);
+    const filtered = prefs.visibleModelsExplicit && Array.isArray(prefs.visibleModelIds)
+      ? baseList.filter(model => prefs.visibleModelIds.includes(model.id))
+      : baseList;
+    return filtered.map(model => this.decorateModel(model));
   }
 
   async resolveModel(provider, model) {
@@ -127,7 +159,7 @@ export class CodeArtsAdapter {
     const exact = this.client.models.find(row => row.id === model);
     const found = exact ?? this.client.models.find(row => row.id.toLowerCase() === model.toLowerCase());
     if (!found) throw new Error('model_not_found');
-    return { provider, id: found.id, name: found.name, ...found };
+    return { provider, ...this.decorateModel(found), ...found, id: found.id, name: found.name };
   }
 
   async prepareCall(provider, model, signal) {
@@ -137,8 +169,19 @@ export class CodeArtsAdapter {
 
   async *stream(options) {
     const resolved = await this.resolveModel(PROVIDER, options.model);
-    const payload = buildUpstreamPayload(options, resolved);
-    const credential = await this.client.store.ensure();
+    const callOptions = { ...options };
+    if (
+      callOptions.reasoning_effort === undefined
+      && callOptions.reasoningEffort === undefined
+      && callOptions.effort === undefined
+      && callOptions.enable_thinking === undefined
+      && resolved.defaultEffort
+    ) {
+      callOptions.reasoning_effort = resolved.defaultEffort;
+    }
+    const payload = buildUpstreamPayload(callOptions, resolved);
+    const credential = options.credential ?? await this.client.store.ensure();
+    const sessionIdentity = sessionIdentityOf(credential);
     const endpoint = this.client.baseUrl + CHAT_PATH;
     const headers = [
       ['Content-Type', 'application/json'],
@@ -156,21 +199,23 @@ export class CodeArtsAdapter {
     if (resolved.benefit || resolved.source === 'benefit') headers.push(['maas_type', 'benefit']);
     if (this.options.stripHarnessIdentity !== false) headers.push(['user-agent', 'CodeArts-DSH/' + PLUGIN_VERSION]);
 
-    const sessionId = await this.client.openSession();
+    const sessionId = await this.client.openSession({ identity: sessionIdentity, model: resolved.id });
     if (!sessionId) {
-      await this.client.closeSession();
+      await this.client.closeSession({ identity: sessionIdentity });
       throw new Error('CodeArts 会话槽开启失败（宿主未返回会话 id）');
     }
     headers.push(['User-Session-Id', sessionId]);
 
     const body = JSON.stringify(payload);
     if (Buffer.byteLength(body, 'utf8') > MAX_REQUEST_BYTES) {
-      await this.client.closeSession();
+      await this.client.closeSession({ sessionId, identity: sessionIdentity });
       throw new Error('CodeArts 对话请求超过 6 MiB');
     }
     const signed = signRequest('POST', endpoint, headers, body, credential, false);
     const outgoingHeaders = new Headers(Object.fromEntries(signed));
-    if (this.options.stripHarnessIdentity === false) outgoingHeaders.set('user-agent', (options.headers?.['user-agent'] ?? options.headers?.['User-Agent'] ?? 'CodeArts-DSH/' + PLUGIN_VERSION));
+    if (this.options.stripHarnessIdentity === false) {
+      outgoingHeaders.set('user-agent', (options.headers?.['user-agent'] ?? options.headers?.['User-Agent'] ?? 'CodeArts-DSH/' + PLUGIN_VERSION));
+    }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), STREAM_IDLE_TIMEOUT_MS);
     let response;
@@ -241,7 +286,59 @@ export class CodeArtsAdapter {
       throw new Error(safeErrorMessage(error));
     } finally {
       clearTimeout(timer);
-      await this.client.closeSession();
+      await this.client.closeSession({ sessionId, identity: sessionIdentity });
+    }
+  }
+
+  async probeModel(modelId, speedtest = false) {
+    const startedAt = Date.now();
+    let firstTokenAt;
+    let outputChars = 0;
+    let completionTokens = 0;
+    try {
+      for await (const chunk of this.stream({
+        model: modelId,
+        messages: [
+          {
+            role: 'user',
+            content: speedtest
+              ? 'Write numbers 1 to 30 separated by spaces on one line.'
+              : 'Reply with OK.',
+          },
+        ],
+        max_tokens: speedtest ? 128 : 16,
+      })) {
+        if (chunk.type === 'text' || chunk.type === 'reasoning') {
+          if (firstTokenAt === undefined) firstTokenAt = Date.now();
+          outputChars += String(chunk.text ?? '').length;
+        }
+        if (chunk.type === 'usage' && typeof chunk.usage?.completion_tokens === 'number') {
+          completionTokens = chunk.usage.completion_tokens;
+        }
+      }
+      const endedAt = Date.now();
+      const latencyMs = Math.max(1, endedAt - startedAt);
+      const ttftMs = firstTokenAt ? Math.max(1, firstTokenAt - startedAt) : undefined;
+      const genMs = firstTokenAt && endedAt > firstTokenAt ? endedAt - firstTokenAt : latencyMs;
+      const estTokens = completionTokens > 0 ? completionTokens : Math.max(1, Math.round(outputChars / 4));
+      const tokensPerSec = speedtest && genMs > 0 ? Number((estTokens / (genMs / 1000)).toFixed(1)) : undefined;
+      return {
+        modelId,
+        ok: true,
+        atMs: endedAt,
+        latencyMs,
+        ...(ttftMs !== undefined ? { ttftMs } : {}),
+        ...(tokensPerSec !== undefined ? { tokensPerSec } : {}),
+        outputChars,
+      };
+    } catch (error) {
+      return {
+        modelId,
+        ok: false,
+        atMs: Date.now(),
+        latencyMs: Math.max(1, Date.now() - startedAt),
+        error: safeErrorMessage(error),
+      };
     }
   }
 }

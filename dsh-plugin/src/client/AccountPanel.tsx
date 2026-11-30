@@ -1,0 +1,459 @@
+import React, { useState } from 'react';
+import type { CodeArtsSnapshot } from '../types.js';
+
+function formatExpire(ms?: number | null): string {
+  if (!ms || !Number.isFinite(ms)) return '随订阅周期';
+  try {
+    const d = new Date(ms);
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mi = String(d.getMinutes()).padStart(2, '0');
+    return mm + '/' + dd + ' ' + hh + ':' + mi;
+  } catch {
+    return String(ms);
+  }
+}
+
+export function AccountPanel(props: {
+  snapshot: CodeArtsSnapshot;
+  apiFetch: <T = any>(path: string, init?: RequestInit) => Promise<T>;
+  onUpdate: (snap: CodeArtsSnapshot) => void;
+}) {
+  const { snapshot, apiFetch, onUpdate } = props;
+  const [busy, setBusy] = useState<string | undefined>();
+  const [err, setErr] = useState<string | undefined>();
+  const [notice, setNotice] = useState<string | undefined>();
+
+  const [rawPaste, setRawPaste] = useState('');
+  const [ak, setAk] = useState('');
+  const [sk, setSk] = useState('');
+  const [sts, setSts] = useState('');
+  const [domainId, setDomainId] = useState('');
+  const [userId, setUserId] = useState('');
+  const [userName, setUserName] = useState('');
+
+  const runAction = async (tag: string, fn: () => Promise<string | void>) => {
+    setBusy(tag);
+    setErr(undefined);
+    setNotice(undefined);
+    try {
+      const msg = await fn();
+      if (msg) setNotice(msg);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(undefined);
+    }
+  };
+
+  const activeAccount = snapshot.accounts.find(a => a.current) ?? snapshot.accounts[0];
+  const credits = snapshot.credits;
+  const campaigns = snapshot.welfare?.campaigns ?? [];
+
+  return (
+    <div className="dsm-codearts-panel-stack">
+      {err ? <p className="dsm-codearts-error" role="alert">{err}</p> : null}
+      {notice ? <p className="dsm-codearts-ok-banner">{notice}</p> : null}
+
+      <section className="dsm-codearts-section">
+        <div className="dsm-codearts-section-head">
+          <h4 className="dsm-codearts-section-title">剩余积分</h4>
+          <button
+            type="button"
+            className="dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm"
+            disabled={!!busy}
+            onClick={() => runAction('refresh', async () => {
+              const snap = await apiFetch<CodeArtsSnapshot>('/snapshot?detail=1&refresh=1');
+              onUpdate(snap);
+              return '已刷新 CodeArts 状态与积分';
+            })}
+          >
+            {busy === 'refresh' ? '刷新中…' : '刷新状态'}
+          </button>
+        </div>
+
+        {credits ? (
+          <>
+            <div className="dsm-codearts-credits-hero">
+              <span className="dsm-codearts-credits-num">{credits.available.toLocaleString()}</span>
+              <span className="dsm-codearts-sub">{credits.availableView || '积分'}</span>
+              {credits.expiring7dAmount ? (
+                <span className="dsm-codearts-badge dsm-codearts-badge-amber">
+                  7 天内到期 {credits.expiring7dAmount.toLocaleString()}
+                </span>
+              ) : null}
+              {credits.nearestExpireAt ? (
+                <span className="dsm-codearts-badge dsm-codearts-badge-gray">
+                  最近到期 {formatExpire(credits.nearestExpireAt)}
+                </span>
+              ) : null}
+              {credits.planName ? (
+                <span className="dsm-codearts-badge dsm-codearts-badge-blue">
+                  套餐 {credits.planName}
+                </span>
+              ) : null}
+            </div>
+
+            {credits.credits.length > 0 ? (
+              <div className="dsm-codearts-pool-cards">
+                {credits.credits.map((row, idx) => (
+                  <div key={row.name + '-' + idx} className="dsm-codearts-pool-card">
+                    <div className="dsm-codearts-pool-card-head">
+                      <span className="dsm-codearts-pool-card-name">{row.name}</span>
+                      <span className="dsm-codearts-pool-card-val">
+                        {row.remain.toLocaleString()} {row.total > row.remain ? '/ ' + row.total.toLocaleString() : row.unit}
+                      </span>
+                    </div>
+                    <span className="dsm-codearts-pool-card-sub">
+                      到期时刻：{formatExpire(row.expireAt)}
+                      {row.used > 0 ? ' · 已用 ' + row.used.toLocaleString() : ''}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+
+            {credits.wallets.length > 0 ? (
+              <div className="dsm-codearts-row">
+                {credits.wallets.map((w, i) => (
+                  <span key={w.name + '-' + i} className="dsm-codearts-badge dsm-codearts-badge-gray">
+                    {w.label}：{w.remain.toLocaleString()}{w.total ? ' / ' + w.total.toLocaleString() : ''} {w.unit || ''}
+                  </span>
+                ))}
+              </div>
+            ) : null}
+          </>
+        ) : (
+          <p className="dsm-codearts-sub">
+            {snapshot.creditsError || '暂无积分读数，请先在下方导入或添加 CodeArts 账号'}
+          </p>
+        )}
+
+        {snapshot.accounts.length > 0 ? (
+          <div className="dsm-codearts-row">
+            <span className="dsm-codearts-sub">当前账号：</span>
+            <select
+              className="dsm-codearts-select"
+              value={snapshot.activeAccountId || ''}
+              disabled={!!busy}
+              onChange={e => runAction('select', async () => {
+                const res = await apiFetch<{ snapshot: CodeArtsSnapshot }>('/accounts/select', {
+                  method: 'POST',
+                  body: JSON.stringify({ id: e.target.value }),
+                });
+                onUpdate(res.snapshot);
+                return '已切换当前账号';
+              })}
+            >
+              {snapshot.accounts.map(acc => (
+                <option key={acc.id} value={acc.id}>
+                  {acc.label} (AK ···{acc.accessKeyTail}) {acc.expired ? '[已过期]' : ''}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className="dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm"
+              disabled={!!busy || !activeAccount}
+              onClick={() => runAction('credRefresh', async () => {
+                const res = await apiFetch<{ snapshot: CodeArtsSnapshot }>('/credential/refresh', {
+                  method: 'POST',
+                  body: JSON.stringify({}),
+                });
+                onUpdate(res.snapshot);
+                return '已向宿主请求续期凭据';
+              })}
+            >
+              {busy === 'credRefresh' ? '续期中…' : '续期令牌'}
+            </button>
+            <button
+              type="button"
+              className="dsm-codearts-btn dsm-codearts-btn-danger dsm-codearts-btn-sm"
+              disabled={!!busy || !activeAccount}
+              onClick={() => runAction('remove', async () => {
+                const res = await apiFetch<{ snapshot: CodeArtsSnapshot }>('/accounts/remove', {
+                  method: 'POST',
+                  body: JSON.stringify({ id: activeAccount?.id }),
+                });
+                onUpdate(res.snapshot);
+                return '已移除账号';
+              })}
+            >
+              移除账号
+            </button>
+          </div>
+        ) : null}
+      </section>
+
+      <section className="dsm-codearts-section">
+        <div className="dsm-codearts-section-head">
+          <h4 className="dsm-codearts-section-title">每日福利与活动领取</h4>
+          <div className="dsm-codearts-row">
+            <button
+              type="button"
+              className="dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm"
+              disabled={!!busy || !activeAccount}
+              onClick={() => runAction('welfareRefresh', async () => {
+                const snap = await apiFetch<CodeArtsSnapshot>('/snapshot?detail=1');
+                onUpdate(snap);
+                return '已刷新可领福利列表';
+              })}
+            >
+              刷新福利
+            </button>
+            <button
+              type="button"
+              className="dsm-codearts-btn dsm-codearts-btn-primary dsm-codearts-btn-sm"
+              disabled={!!busy || !activeAccount}
+              onClick={() => runAction('welfareClaim', async () => {
+                const res = await apiFetch<{ outcome: string; snapshot: CodeArtsSnapshot }>('/welfare/claim', {
+                  method: 'POST',
+                  body: JSON.stringify({}),
+                });
+                onUpdate(res.snapshot);
+                return '福利领取结果：' + res.outcome;
+              })}
+            >
+              {busy === 'welfareClaim' ? '领取中…' : '领取今日福利'}
+            </button>
+          </div>
+        </div>
+
+        <div className="dsm-codearts-row">
+          <span className="dsm-codearts-sub">
+            今日台账次数：{snapshot.welfare.todayAttempts} / {snapshot.welfare.maxAttempts}（最小间隔 10 分钟，幂等键先落盘后回读确认）
+          </span>
+          {snapshot.welfare.lastOutcome ? (
+            <span className="dsm-codearts-badge dsm-codearts-badge-blue">
+              最近结果：{snapshot.welfare.lastOutcome}
+            </span>
+          ) : null}
+        </div>
+
+        {snapshot.welfare.campaignsError ? (
+          <p className="dsm-codearts-sub">{snapshot.welfare.campaignsError}</p>
+        ) : null}
+
+        {campaigns.length > 0 ? (
+          <div className="dsm-codearts-pool-cards">
+            {campaigns.map(item => (
+              <div key={item.campaignId} className="dsm-codearts-candidate">
+                <div className="dsm-codearts-candidate-meta">
+                  <div className="dsm-codearts-candidate-title">
+                    <span>{item.title || item.type || item.campaignId}</span>
+                    {item.benefitAmount ? (
+                      <span className="dsm-codearts-badge dsm-codearts-badge-green">
+                        +{item.benefitAmount} {item.benefitUnit || '积分'}
+                      </span>
+                    ) : null}
+                    <span className={item.claimable ? 'dsm-codearts-badge dsm-codearts-badge-blue' : 'dsm-codearts-badge dsm-codearts-badge-gray'}>
+                      {item.status || (item.claimable ? '可领取' : '不可领取')}
+                    </span>
+                  </div>
+                  <span className="dsm-codearts-code">{item.campaignId}</span>
+                </div>
+                <button
+                  type="button"
+                  className="dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm"
+                  disabled={!!busy || !item.claimable}
+                  onClick={() => runAction('claim-' + item.campaignId, async () => {
+                    const res = await apiFetch<{ outcome: string; snapshot: CodeArtsSnapshot }>('/welfare/claim', {
+                      method: 'POST',
+                      body: JSON.stringify({ campaignId: item.campaignId }),
+                    });
+                    onUpdate(res.snapshot);
+                    return '活动 ' + (item.title || item.campaignId) + ' 结果：' + res.outcome;
+                  })}
+                >
+                  领取
+                </button>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="dsm-codearts-sub">
+            {activeAccount ? '暂无可展示的活动条目，可点击「刷新福利」或「领取今日福利」' : '导入账号后可拉取与领取 CodeArts 福利活动'}
+          </p>
+        )}
+      </section>
+
+      <section className="dsm-codearts-section">
+        <div className="dsm-codearts-section-head">
+          <h4 className="dsm-codearts-section-title">本机 CodeArts 客户端凭据</h4>
+          <button
+            type="button"
+            className="dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm"
+            disabled={!!busy}
+            onClick={() => runAction('rescan', async () => {
+              const snap = await apiFetch<CodeArtsSnapshot>('/snapshot?detail=1');
+              onUpdate(snap);
+              return '已重新扫描本机凭据文件';
+            })}
+          >
+            重新扫描本机
+          </button>
+        </div>
+
+        {snapshot.desktopCandidates.length > 0 ? (
+          snapshot.desktopCandidates.map(cand => (
+            <div key={cand.key} className="dsm-codearts-candidate">
+              <div className="dsm-codearts-candidate-meta">
+                <div className="dsm-codearts-candidate-title">
+                  <span>{cand.label} (AK ···{cand.accessKeyTail})</span>
+                  <span className={cand.expired ? 'dsm-codearts-badge dsm-codearts-badge-amber' : 'dsm-codearts-badge dsm-codearts-badge-green'}>
+                    {cand.expired ? 'STS 已过期' : '有效'}
+                  </span>
+                  {cand.hasDpop ? <span className="dsm-codearts-badge dsm-codearts-badge-blue">DPoP</span> : null}
+                  {cand.alreadyAdded ? <span className="dsm-codearts-badge dsm-codearts-badge-gray">已导入</span> : null}
+                </div>
+                <span className="dsm-codearts-sub">
+                  来源：{cand.source}{cand.expiresAt ? ' · 到期 ' + formatExpire(cand.expiresAt) : ''}
+                </span>
+              </div>
+              <button
+                type="button"
+                className="dsm-codearts-btn dsm-codearts-btn-primary dsm-codearts-btn-sm"
+                disabled={!!busy}
+                onClick={() => runAction('desktop-' + cand.key, async () => {
+                  const res = await apiFetch<{ snapshot: CodeArtsSnapshot }>('/accounts/desktop', {
+                    method: 'POST',
+                    body: JSON.stringify({ key: cand.key }),
+                  });
+                  onUpdate(res.snapshot);
+                  return '已导入本机 CodeArts 凭据';
+                })}
+              >
+                {cand.alreadyAdded ? '重新同步' : '一键导入'}
+              </button>
+            </div>
+          ))
+        ) : (
+          <p className="dsm-codearts-sub">未在本机检测到 ~/.dsh/.codearts-auth.json 凭据文件。</p>
+        )}
+      </section>
+
+      <section className="dsm-codearts-section">
+        <h4 className="dsm-codearts-section-title">手动导入 / 添加账号凭据</h4>
+        <div className="dsm-codearts-field">
+          <span className="dsm-codearts-field-label">快速粘贴 JSON 或 AK / SK 文本（可选）</span>
+          <textarea
+            className="dsm-codearts-textarea"
+            placeholder='支持直接粘贴 {"accessKeyId":"...","secretAccessKey":"...","securityToken":"..."} 或 AK=xxx / SK=xxx'
+            value={rawPaste}
+            onChange={e => setRawPaste(e.target.value)}
+          />
+          <div className="dsm-codearts-row">
+            <button
+              type="button"
+              className="dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm"
+              disabled={!!busy || !rawPaste.trim()}
+              onClick={() => runAction('importRaw', async () => {
+                const res = await apiFetch<{ snapshot: CodeArtsSnapshot }>('/accounts/import', {
+                  method: 'POST',
+                  body: JSON.stringify({ raw: rawPaste.trim() }),
+                });
+                onUpdate(res.snapshot);
+                setRawPaste('');
+                return '已解析并保存 CodeArts 账号凭据';
+              })}
+            >
+              解析并导入
+            </button>
+          </div>
+        </div>
+
+        <div className="dsm-codearts-field-grid">
+          <label className="dsm-codearts-field">
+            <span className="dsm-codearts-field-label">Access Key ID *</span>
+            <input
+              className="dsm-codearts-input"
+              type="text"
+              placeholder="输入 AK"
+              value={ak}
+              onChange={e => setAk(e.target.value)}
+            />
+          </label>
+          <label className="dsm-codearts-field">
+            <span className="dsm-codearts-field-label">Secret Access Key *</span>
+            <input
+              className="dsm-codearts-input"
+              type="password"
+              placeholder="输入 SK"
+              value={sk}
+              onChange={e => setSk(e.target.value)}
+            />
+          </label>
+          <label className="dsm-codearts-field">
+            <span className="dsm-codearts-field-label">Security Token（可选）</span>
+            <input
+              className="dsm-codearts-input"
+              type="password"
+              placeholder="临时 STS Token"
+              value={sts}
+              onChange={e => setSts(e.target.value)}
+            />
+          </label>
+          <label className="dsm-codearts-field">
+            <span className="dsm-codearts-field-label">Domain ID（可选）</span>
+            <input
+              className="dsm-codearts-input"
+              type="text"
+              placeholder="华为云 Domain ID"
+              value={domainId}
+              onChange={e => setDomainId(e.target.value)}
+            />
+          </label>
+          <label className="dsm-codearts-field">
+            <span className="dsm-codearts-field-label">User ID（可选）</span>
+            <input
+              className="dsm-codearts-input"
+              type="text"
+              placeholder="华为云 User ID"
+              value={userId}
+              onChange={e => setUserId(e.target.value)}
+            />
+          </label>
+          <label className="dsm-codearts-field">
+            <span className="dsm-codearts-field-label">显示名称（可选）</span>
+            <input
+              className="dsm-codearts-input"
+              type="text"
+              placeholder="例如：主账号 / Trial"
+              value={userName}
+              onChange={e => setUserName(e.target.value)}
+            />
+          </label>
+        </div>
+
+        <div className="dsm-codearts-row">
+          <button
+            type="button"
+            className="dsm-codearts-btn dsm-codearts-btn-primary"
+            disabled={!!busy || !ak.trim() || !sk.trim()}
+            onClick={() => runAction('saveManual', async () => {
+              const res = await apiFetch<{ snapshot: CodeArtsSnapshot }>('/accounts/import', {
+                method: 'POST',
+                body: JSON.stringify({
+                  accessKeyId: ak.trim(),
+                  secretAccessKey: sk.trim(),
+                  securityToken: sts.trim() || undefined,
+                  domainId: domainId.trim() || undefined,
+                  userId: userId.trim() || undefined,
+                  userName: userName.trim() || undefined,
+                }),
+              });
+              onUpdate(res.snapshot);
+              setAk('');
+              setSk('');
+              setSts('');
+              return '账号凭据已加密权限落盘';
+            })}
+          >
+            保存账号
+          </button>
+        </div>
+      </section>
+    </div>
+  );
+}

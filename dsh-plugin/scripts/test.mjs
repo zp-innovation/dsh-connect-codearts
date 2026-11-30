@@ -1,13 +1,17 @@
 import assert from 'node:assert/strict';
 import { readFileSync, existsSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const base = resolve(here, '..');
 const required = [
   'package.json', 'cordis.patch.yml', 'build.mjs', 'README.md',
-  'locale/settings.codearts.json', 'src/index.ts', 'src/client/index.tsx',
+  'locale/settings.codearts.json', 'src/index.ts', 'src/types.ts', 'src/logger.ts',
+  'src/client/index.tsx', 'src/client/CodeArtsCard.tsx', 'src/client/AccountPanel.tsx',
+  'src/client/ModelsPanel.tsx', 'src/client/CapabilitiesPanel.tsx', 'src/client/DiagPanel.tsx',
+  'src/client/ComposerCredits.tsx', 'src/client/ModelLabel.tsx', 'src/client/PluginIcon.tsx',
+  'src/client/settings-jump.ts', 'src/client/styles.ts',
 ];
 for (const file of required) assert.ok(existsSync(resolve(base, file)), 'missing ' + file);
 
@@ -29,25 +33,114 @@ assert.match(src, /registerConfigurableProviders/);
 assert.match(src, /registerModelDiscovery/);
 assert.match(src, /shimToken: z\.string/);
 assert.match(src, /clockNow: \(\) => Date\.now\(\)/);
+assert.match(src, /\/snapshot/);
+assert.match(src, /\/accounts\/desktop/);
+assert.match(src, /\/models\/save/);
+assert.match(src, /\/capabilities\/save/);
 
-const signer = readFileSync(resolve(base, 'src/signing.ts'), 'utf8');
-assert.match(signer, /SIGNING_ALGORITHM/);
-assert.match(signer, /canonicalUriOf/);
-assert.match(signer, /canonicalQueryOf/);
-assert.match(signer, /force trailing slash|endsWith\('\/'\)/);
+const signerSrc = readFileSync(resolve(base, 'src/signing.ts'), 'utf8');
+assert.match(signerSrc, /SIGNING_ALGORITHM/);
+assert.match(signerSrc, /canonicalUriOf/);
+assert.match(signerSrc, /canonicalQueryOf/);
+assert.match(signerSrc, /force trailing slash|endsWith\('\/'\)/);
 
-const upstream = readFileSync(resolve(base, 'src/upstream.ts'), 'utf8');
-assert.match(upstream, /useragents/);
-assert.match(upstream, /\/v1\/model\/builtin/);
-assert.match(upstream, /benefit-gateway-config/);
-assert.match(upstream, /package_credit_expiring_amount/);
-assert.match(upstream, /WELFARE_LEDGER_VERSION/);
+const upstreamSrc = readFileSync(resolve(base, 'src/upstream.ts'), 'utf8');
+assert.match(upstreamSrc, /useragents/);
+assert.match(upstreamSrc, /\/v1\/model\/builtin/);
+assert.match(upstreamSrc, /benefit-gateway-config/);
+assert.match(upstreamSrc, /package_credit_expiring_amount/);
+assert.match(upstreamSrc, /WELFARE_LEDGER_VERSION/);
 
-const adapter = readFileSync(resolve(base, 'src/adapter.ts'), 'utf8');
-assert.match(adapter, /User-Session-Id/);
-assert.match(adapter, /\[DONE\]/);
-assert.match(adapter, /MAX_REQUEST_BYTES/);
-assert.match(adapter, /hostIsLoopback/);
-assert.match(adapter, /originIsLoopback/);
+const adapterSrc = readFileSync(resolve(base, 'src/adapter.ts'), 'utf8');
+assert.match(adapterSrc, /User-Session-Id/);
+assert.match(adapterSrc, /\[DONE\]/);
+assert.match(adapterSrc, /MAX_REQUEST_BYTES/);
+assert.match(adapterSrc, /hostIsLoopback/);
+assert.match(adapterSrc, /originIsLoopback/);
 
-console.log('dsh-connect-codearts static checks passed');
+// Behavioral runtime tests against pure ES/TS modules
+const {
+  canonicalUriOf,
+  canonicalQueryOf,
+  signRequest,
+  normalizeCredential,
+  safeErrorMessage,
+  CodeArtsUpstreamClient,
+  buildUpstreamPayload,
+  hostIsLoopback,
+  originIsLoopback,
+} = await import(pathToFileURL(resolve(base, 'lib/index.js')).href);
+
+// 1. Signing canonicalization & dual-host Host header discipline
+assert.equal(canonicalUriOf("https://example.com/a/b!'()"), "/a/b!'()/");
+assert.equal(canonicalQueryOf('https://example.com/p?b=2&a=1+2'), 'a=1%202&b=2');
+const cred = { accessKeyId: 'AKTEST1234', secretAccessKey: 'SKTEST5678', securityToken: 'STSTOK', domainId: 'DOM1' };
+const regionalSigned = Object.fromEntries(signRequest('GET', 'https://snap-access.cn-north-4.myhuaweicloud.com/snap-manager/v1/statistics/plugin', [['Accept', 'application/json']], '', cred, false));
+assert.equal(regionalSigned.Host, undefined);
+assert.ok(regionalSigned['X-Security-Token'] === 'STSTOK');
+assert.match(regionalSigned.Authorization, /^SDK-HMAC-SHA256 Access=AKTEST1234, SignedHeaders=accept;x-domain-id;x-sdk-content-sha256;x-sdk-date;x-security-token, Signature=[0-9a-f]{64}$/);
+const benefitSigned = Object.fromEntries(signRequest('GET', 'https://opengw.developer.huaweicloud.com/api/v1/gateway/config', [['Accept', 'application/json']], '', cred, true, { domainless: true }));
+assert.equal(benefitSigned.Host, 'opengw.developer.huaweicloud.com');
+assert.equal(benefitSigned['X-Domain-Id'], undefined);
+assert.equal(benefitSigned['X-Security-Token'], undefined);
+
+// 2. Credential normalization (.codearts-auth.json & text aliases) and redaction
+const desktopNorm = normalizeCredential(JSON.stringify({
+  accessKeyId: 'AK12345678',
+  secretAccessKey: 'SK12345678',
+  token: 'STSTOKEN999',
+  expiration: '2026-12-02T00:00:00.000Z',
+  dpopPrivateKey: { kty: 'EC', crv: 'P-256' },
+}));
+assert.equal(desktopNorm.securityToken, 'STSTOKEN999');
+assert.ok(desktopNorm.expiresAt > 0);
+assert.equal(desktopNorm.oauthContext?.dpopKeyPair?.kty, 'EC');
+const textNorm = normalizeCredential('AK=AKLINE1\nSK=SKLINE2\nSTS=STSLINE3');
+assert.equal(textNorm.accessKeyId, 'AKLINE1');
+assert.equal(textNorm.secretAccessKey, 'SKLINE2');
+assert.equal(textNorm.securityToken, 'STSLINE3');
+assert.equal(safeErrorMessage(new Error('Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.aaa.bbb')), 'Authorization: [redacted] [redacted-jwt]');
+
+// 3. Credits deduplication & 7-day absolute expireAt
+const now = 1796000000000;
+const client = new CodeArtsUpstreamClient({ get: () => cred }, { clockNow: () => now });
+const dedupRows = client.creditRows({
+  end_date: new Date(now + 3 * 86400000).toISOString().slice(0, 10),
+  metrics: [
+    { name: 'usageBasicPackageCredit', show: true, package_credit_remain: 100, package_credit_amount: 200, package_credit_used: 100 },
+    { name: 'usageBonusPackageCredit', show: true, package_credit_remain: 50, package_credit_amount: 50, package_credit_used: 0 },
+    { name: 'usageTotalPackageCredit', show: true, package_credit_remain: 150, package_credit_amount: 250, package_credit_used: 100 },
+  ],
+});
+assert.equal(dedupRows.length, 2);
+assert.ok(dedupRows.every(r => r.expireAt > now && r.expireAt <= now + 7 * 86400000));
+const expRows = client.creditRows({ package_credit_remain: 80, package_credit_expiring_amount: 30 });
+assert.equal(expRows.length, 1);
+assert.equal(expRows[0].expireAt, now + 7 * 86400000 - 60000);
+
+// 4. Chat payload hygiene & loopback guards
+const built = buildUpstreamPayload({
+  model: 'DeepSeek-V3.2',
+  max_tokens: 100,
+  reasoning_effort: 'off',
+  tools: [{ type: 'function', function: { name: 'a'.repeat(80), parameters: {} } }],
+  tool_choice: { type: 'function', function: { name: 'x' } },
+  messages: [
+    { role: 'assistant', content: [{ type: 'thinking', text: 'secret' }, { type: 'text', text: 'hi' }], reasoning_content: 'old' },
+    { role: 'user', content: 'hello' },
+  ],
+}, { maxOutputTokens: 8192 });
+assert.equal(built.stream, true);
+assert.equal(built.stream_options.include_usage, true);
+assert.equal(built.max_tokens, 1124);
+assert.equal(built.reasoning_effort, undefined);
+assert.equal(built.tool_choice, 'required');
+assert.ok(built.tools[0].function.name.length <= 64);
+assert.equal(built.messages[0].reasoning_content, undefined);
+assert.equal(built.messages[0].content.length, 1);
+assert.equal(hostIsLoopback('127.0.0.1:56294'), true);
+assert.equal(hostIsLoopback('evil.example.com'), false);
+assert.equal(originIsLoopback('http://localhost:3000'), true);
+assert.equal(originIsLoopback('https://evil.example.com'), false);
+
+console.log('dsh-connect-codearts static and behavioral checks passed');

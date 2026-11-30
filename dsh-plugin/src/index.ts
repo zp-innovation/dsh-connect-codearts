@@ -1,27 +1,39 @@
 import z from '@deepseek-ai/schemastery';
-import { handleLoopbackRequest } from './adapter.js';
-import { CodeArtsAdapter } from './adapter.js';
+import { CodeArtsAdapter, handleLoopbackRequest } from './adapter.js';
 import {
+  BASE_URL,
   name,
   PLUGIN_VERSION,
   PROVIDER,
   PROVIDER_DISPLAY_NAME,
+  RESOURCE_URL,
   ROUTE_PREFIX,
 } from './constants.js';
-import { CodeArtsCredentialStore, redactCredential, safeErrorMessage } from './store.js';
+import { logInfo, readFailures, readLogs, recordFailure } from './logger.js';
+import { CodeArtsCredentialStore, displayNameOf, identityOf, safeErrorMessage } from './store.js';
 import { CodeArtsUpstreamClient } from './upstream.js';
 
 export const Config = z.object({
   enabled: z.boolean().default(true).description('Enable the CodeArts provider route').volatile(),
-  baseUrl: z.string().default('https://snap-access.cn-north-4.myhuaweicloud.com').description('CodeArts gateway base URL').volatile(),
-  apiBase: z.string().default('https://opengw.developer.huaweicloud.com').description('CodeArts resource API base URL').volatile(),
+  baseUrl: z.string().default(BASE_URL).description('CodeArts gateway base URL').volatile(),
+  apiBase: z.string().default(RESOURCE_URL).description('CodeArts resource API base URL').volatile(),
   showComposerCredits: z.boolean().default(true).description('Show a compact credit pill when credits are available').volatile(),
+  composerDockPosition: z.string().default('composer').description('Where to show the composer credit pill: composer or dock').volatile(),
   pollIntervalSec: z.number().default(300).description('Credit status poll interval in seconds').volatile(),
+  sidebarPanelEnabled: z.boolean().default(false).description('Show an independent CodeArts entry in the left sidebar').volatile(),
+  iconStyle: z.string().default('color').description('Plugin icon style: color or mono').volatile(),
   stripHarnessIdentity: z.boolean().default(true).description('Avoid sending foreign agent identities to CodeArts').volatile(),
+  poolFailoverEnabled: z.boolean().default(false).description('Try fallback saved accounts if active account stream fails').volatile(),
   sessionOpenCapability: z.string().default('').description('Optional host capability name used to open a CodeArts session').volatile(),
   sessionCloseCapability: z.string().default('').description('Optional host capability name used to close a CodeArts session').volatile(),
   credentialRefreshCapability: z.string().default('').description('Optional host capability name used to refresh CodeArts credentials').volatile(),
   shimToken: z.string().default('').description('Bearer token required by the loopback OpenAI-compatible shim').volatile(),
+  visibleModelIds: z.array(z.string()).default([]).description('Explicit list of visible CodeArts model IDs').volatile(),
+  visibleModelsExplicit: z.boolean().default(false).description('Whether visibleModelIds has been explicitly configured').volatile(),
+  imageModelIds: z.array(z.string()).default([]).description('Model IDs with image input enabled').volatile(),
+  imageSelectionExplicit: z.boolean().default(false).description('Whether imageModelIds has been explicitly configured').volatile(),
+  defaultEfforts: z.dict(z.string()).default({}).description('Per-model default reasoning effort').volatile(),
+  contextOverrides: z.dict(z.number()).default({}).description('Per-model context window budget overrides').volatile(),
 }).description('CodeArts connection settings');
 
 export const inject = ['llm', 'settings'];
@@ -61,10 +73,114 @@ async function readBody(req) {
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
 
-export async function apply(ctx, initialConfig) {
+function queryParam(req, key) {
+  try {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    return url.searchParams.get(key) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+function capabilitiesFromConfig(cfg) {
+  const rawEfforts = cfg.defaultEfforts && typeof cfg.defaultEfforts === 'object' ? cfg.defaultEfforts : {};
+  const defaultEfforts = {};
+  for (const [k, v] of Object.entries(rawEfforts)) {
+    if (typeof v === 'string' && v.trim() !== '') {
+      const norm = v.trim().toLowerCase();
+      defaultEfforts[k] = norm === 'none' ? 'off' : norm;
+    }
+  }
+  const rawCtx = cfg.contextOverrides && typeof cfg.contextOverrides === 'object' ? cfg.contextOverrides : {};
+  const contextOverrides = {};
+  for (const [k, v] of Object.entries(rawCtx)) {
+    const num = Number(v);
+    if (Number.isFinite(num) && num > 0) contextOverrides[k] = Math.round(num);
+  }
+  return {
+    showComposerCredits: cfg.showComposerCredits !== false,
+    composerDockPosition: cfg.composerDockPosition === 'dock' ? 'dock' : 'composer',
+    pollIntervalSec: typeof cfg.pollIntervalSec === 'number' && cfg.pollIntervalSec >= 30 ? cfg.pollIntervalSec : 300,
+    sidebarPanelEnabled: cfg.sidebarPanelEnabled === true,
+    iconStyle: cfg.iconStyle === 'mono' ? 'mono' : 'color',
+    stripHarnessIdentity: cfg.stripHarnessIdentity !== false,
+    poolFailoverEnabled: cfg.poolFailoverEnabled === true,
+    baseUrl: String(cfg.baseUrl || BASE_URL).replace(/\/$/, ''),
+    apiBase: String(cfg.apiBase || RESOURCE_URL).replace(/\/$/, ''),
+    sessionOpenCapability: String(cfg.sessionOpenCapability || ''),
+    sessionCloseCapability: String(cfg.sessionCloseCapability || ''),
+    credentialRefreshCapability: String(cfg.credentialRefreshCapability || ''),
+    shimTokenConfigured: Boolean(cfg.shimToken || process.env.DSH_CODEARTS_SHIM_TOKEN),
+    imageModelIds: Array.isArray(cfg.imageModelIds) ? cfg.imageModelIds.map(String) : [],
+    defaultEfforts,
+    contextOverrides,
+  };
+}
+
+function toPublicModels(rawModels, caps) {
+  const imageIds = caps.imageModelIds;
+  return (Array.isArray(rawModels) ? rawModels : []).map(model => {
+    const overrideCtx = caps.contextOverrides[model.id];
+    const baseCtx = Number(model.contextWindow || 0);
+    const contextWindow = typeof overrideCtx === 'number' && overrideCtx > 0
+      ? (baseCtx > 0 ? Math.min(baseCtx, overrideCtx) : overrideCtx)
+      : baseCtx;
+    const defaultEffort = caps.defaultEfforts[model.id] ?? '';
+    return {
+      id: model.id,
+      name: model.name || model.id,
+      source: model.source || 'builtin',
+      benefit: Boolean(model.benefit || model.source === 'benefit'),
+      contextWindow,
+      maxTokens: Number(model.maxOutputTokens || 0),
+      vision: imageIds.length ? imageIds.includes(model.id) : Boolean(model.supportsImages),
+      toolCall: model.supportsToolCall !== false,
+      reasoning: true,
+      efforts: ['off', 'low', 'medium', 'high', 'max'],
+      ...(defaultEffort ? { defaultEffort } : {}),
+      ...(model.description ? { description: model.description } : {}),
+    };
+  });
+}
+
+export function apply(ctx, initialConfig) {
   let config = unwrap(initialConfig ?? {});
   const settingsNs = settingsNamespaceOf(ctx);
   const store = new CodeArtsCredentialStore();
+  const probeStore = new Map();
+
+  const getSettings = () => {
+    try {
+      return ctx?.get?.('settings') ?? ctx?.settings;
+    } catch {
+      return undefined;
+    }
+  };
+
+  const readLiveConfig = () => {
+    try {
+      const settings = getSettings();
+      const row = settings?.describe?.()?.find?.(item => item?.ns === settingsNs);
+      if (row?.value && typeof row.value === 'object') {
+        config = { ...config, ...unwrap(row.value) };
+      }
+    } catch {}
+    return config;
+  };
+
+  const writeConfigPatch = async patch => {
+    const next = { ...readLiveConfig(), ...patch };
+    const settings = getSettings();
+    if (typeof settings?.update === 'function') {
+      await settings.update(settingsNs, patch);
+    } else if (typeof settings?.mutate === 'function') {
+      await settings.mutate(settingsNs, cur => ({ ...(cur && typeof cur === 'object' ? cur : {}), ...patch }), undefined);
+    } else if (typeof settings?.set === 'function') {
+      await settings.set(settingsNs, next);
+    }
+    config = next;
+    return config;
+  };
 
   const hostCall = async (capability, params) => {
     if (typeof capability !== 'string' || capability === '') return undefined;
@@ -81,18 +197,46 @@ export async function apply(ctx, initialConfig) {
     baseUrl: config.baseUrl,
     apiBase: config.apiBase,
     clockNow: () => Date.now(),
-    sessionOpen: () => hostCall(config.sessionOpenCapability, {}),
-    sessionClose: () => hostCall(config.sessionCloseCapability, {}),
+    sessionOpen: () => hostCall(readLiveConfig().sessionOpenCapability, {}),
+    sessionClose: () => hostCall(readLiveConfig().sessionCloseCapability, {}),
   });
+
+  const getPreferences = () => {
+    const live = readLiveConfig();
+    return {
+      enabled: live.enabled !== false,
+      visibleModelIds: Array.isArray(live.visibleModelIds) ? live.visibleModelIds.map(String) : [],
+      visibleModelsExplicit: live.visibleModelsExplicit === true,
+      imageModelIds: Array.isArray(live.imageModelIds) ? live.imageModelIds.map(String) : [],
+      imageSelectionExplicit: live.imageSelectionExplicit === true,
+      defaultEfforts: capabilitiesFromConfig(live).defaultEfforts,
+      contextOverrides: capabilitiesFromConfig(live).contextOverrides,
+      poolFailoverEnabled: live.poolFailoverEnabled === true,
+    };
+  };
+
   const adapter = new CodeArtsAdapter(client, {
     stripHarnessIdentity: config.stripHarnessIdentity,
+    getPreferences,
   });
   const disposers = [];
 
-  try {
-    await client.refreshModels();
-    adapter.setModels(client.models);
-  } catch {}
+  const refreshCatalogBackground = () => {
+    if (!store.get()) return;
+    void client.refreshModels()
+      .then(() => {
+        adapter.setModels(client.models);
+        refreshModelDiscovery();
+      })
+      .catch(error => {
+        recordFailure(error);
+      });
+  };
+
+  const refreshModelDiscovery = () => {
+    try { ctx.llm?.refreshModelDiscovery?.(settingsNs); } catch {}
+    try { ctx.emit?.('llm/models-updated', { provider: PROVIDER }); } catch {}
+  };
 
   const disposeHandle = handle => {
     try {
@@ -125,24 +269,139 @@ export async function apply(ctx, initialConfig) {
   let discoveryHandle;
   if (typeof ctx.llm?.registerModelDiscovery === 'function') {
     discoveryHandle = ctx.llm.registerModelDiscovery(settingsNs, async request => {
-      if (config.enabled === false) return [];
+      const live = readLiveConfig();
+      if (live.enabled === false) return [];
       if (request?.provider && request.provider !== PROVIDER) return [];
-      await client.listModels();
-      return client.models.map(model => ({
+      if (store.get()) {
+        await client.listModels();
+      }
+      const decorated = await adapter.listModels();
+      return decorated.map(model => ({
         id: model.id,
         name: model.name,
         provider: PROVIDER,
-        badge: model.benefit ? '福利' : undefined,
+        ...(model.contextWindow ? { contextWindow: model.contextWindow } : {}),
+        ...(model.maxOutputTokens ? { maxTokens: model.maxOutputTokens } : {}),
+        inputModalities: model.supportsImages ? ['text', 'image'] : ['text'],
+        ...(model.benefit ? { badge: '福利' } : {}),
+        reasoning: {
+          supportedEfforts: ['off', 'low', 'medium', 'high', 'max'],
+          canDisableThinking: true,
+          ...(model.defaultEffort ? { defaultEffort: model.defaultEffort } : {}),
+        },
       }));
     });
   }
   disposers.push(() => disposeHandle(discoveryHandle));
 
+  const buildSnapshot = async (options = {}) => {
+    const live = readLiveConfig();
+    const caps = capabilitiesFromConfig(live);
+    const active = store.get();
+    const activeId = active ? (active.id || identityOf(active)) : undefined;
+
+    let credits;
+    let creditsError;
+    let campaigns = [];
+    let campaignsError;
+
+    if (active) {
+      if (options.refresh || options.detail) {
+        try {
+          credits = await client.usage({ force: Boolean(options.refresh) });
+        } catch (error) {
+          creditsError = safeErrorMessage(error);
+          recordFailure(creditsError);
+        }
+      } else {
+        const cached = client.getCachedUsage(activeId);
+        if (cached?.credits) credits = cached.credits;
+        else if (cached?.error) creditsError = cached.error;
+      }
+
+      if (options.detail || options.refresh) {
+        try {
+          await client.listModels(Boolean(options.refresh));
+          adapter.setModels(client.models);
+        } catch (error) {
+          recordFailure(error);
+        }
+        try {
+          campaigns = await client.welfareCampaigns();
+        } catch (error) {
+          campaignsError = safeErrorMessage(error);
+        }
+      }
+    }
+
+    const accounts = store.listAccounts().map(acc => {
+      const cached = client.getCachedUsage(acc.id);
+      return {
+        ...acc,
+        ...(acc.current && credits ? { credits } : cached?.credits ? { credits: cached.credits } : {}),
+        ...(acc.current && creditsError ? { creditsError } : cached?.error ? { creditsError: cached.error } : {}),
+      };
+    });
+
+    const models = toPublicModels(client.models, caps);
+    const visibleModelsExplicit = live.visibleModelsExplicit === true;
+    const rawVisible = Array.isArray(live.visibleModelIds) ? live.visibleModelIds.map(String) : [];
+    const visibleModelIds = visibleModelsExplicit
+      ? rawVisible
+      : models.map(m => m.id);
+
+    const statusValue = !active
+      ? 'signed-out'
+      : (creditsError || active.needsRelogin)
+        ? 'error'
+        : 'signed-in';
+
+    const cat = client.catalogStatus();
+    const probes = {};
+    for (const [k, v] of probeStore.entries()) probes[k] = v;
+
+    return {
+      plugin: name,
+      version: PLUGIN_VERSION,
+      providerId: PROVIDER,
+      origin: caps.baseUrl,
+      apiBase: caps.apiBase,
+      enabled: live.enabled !== false,
+      status: statusValue,
+      ...(activeId ? { activeAccountId: activeId } : {}),
+      ...(active ? { activeAccountName: displayNameOf(active) } : {}),
+      accounts,
+      desktopCandidates: store.discoverDesktopCandidates(),
+      ...(credits ? { credits } : {}),
+      ...(creditsError ? { creditsError } : {}),
+      models,
+      visibleModelIds,
+      visibleModelsExplicit,
+      imageSelectionExplicit: live.imageSelectionExplicit === true,
+      ...(cat.refreshedAtMs ? { catalogRefreshedAtMs: cat.refreshedAtMs } : {}),
+      catalogWarnings: cat.warnings,
+      probes,
+      welfare: {
+        campaigns,
+        ...(campaignsError ? { campaignsError } : {}),
+        ...client.welfareLedgerSummary(),
+      },
+      capabilities: caps,
+      hostCapabilities: {
+        sessionOpenConfigured: Boolean(caps.sessionOpenCapability),
+        sessionCloseConfigured: Boolean(caps.sessionCloseCapability),
+        credentialRefreshConfigured: Boolean(caps.credentialRefreshCapability),
+      },
+      recentFailures: readFailures(),
+      logs: readLogs(60),
+    };
+  };
+
   const status = () => ({
     plugin: name,
     version: PLUGIN_VERSION,
     provider: PROVIDER,
-    enabled: config.enabled !== false,
+    enabled: readLiveConfig().enabled !== false,
     configured: Boolean(store.get()),
     credential: store.view(),
     models: client.models.map(model => model.id),
@@ -151,53 +410,232 @@ export async function apply(ctx, initialConfig) {
   if (typeof ctx.inject === 'function') {
     const disposeWeb = ctx.inject(['webServer'], injected => {
       const server = injected.webServer;
+      const routeDisposers = [];
       const register = (routePath, handler) => {
         if (typeof server?.register !== 'function') return () => {};
         try {
           return server.register({ kind: 'exact', path: routePath, handler });
         } catch (error) {
-          // HMR can leave a stale exact route mounted on the old fiber. The
-          // replacement registration owns the path now; keep the new handler.
           if (!/duplicate exact route/i.test(String(error?.message ?? error))) throw error;
           return () => {};
         }
       };
       const jsonHandler = fn => async (req, res) => {
-        try { json(res, 200, await fn(req, res)); }
-        catch (error) { json(res, 500, { error: { message: safeErrorMessage(error) } }); }
+        try {
+          json(res, 200, await fn(req, res));
+        } catch (error) {
+          const msg = safeErrorMessage(error);
+          recordFailure(msg);
+          json(res, 400, { error: msg, message: msg });
+        }
       };
+
       const routes = [
         [ROUTE_PREFIX + '/status', jsonHandler(() => status())],
+        [ROUTE_PREFIX + '/snapshot', jsonHandler(async req => {
+          const detail = queryParam(req, 'detail') === '1';
+          const refresh = queryParam(req, 'refresh') === '1';
+          return buildSnapshot({ detail, refresh });
+        })],
+        [ROUTE_PREFIX + '/toggle', jsonHandler(async req => {
+          const body = await readBody(req);
+          const enabled = Boolean(body.enabled);
+          await writeConfigPatch({ enabled });
+          refreshModelDiscovery();
+          logInfo('provider toggled:', enabled);
+          return buildSnapshot({ detail: true });
+        })],
         [ROUTE_PREFIX + '/credential', jsonHandler(async req => {
           if (req.method === 'GET') return store.view();
-          return store.set(await readBody(req));
+          const saved = store.set(await readBody(req), { source: 'manual' });
+          client.clearUsageCache();
+          refreshModelDiscovery();
+          logInfo('credential saved:', saved.identity);
+          return saved;
         })],
-        [ROUTE_PREFIX + '/credential/refresh', jsonHandler(() => store.refresh())],
+        [ROUTE_PREFIX + '/credential/refresh', jsonHandler(async () => {
+          const refreshed = await store.refresh();
+          client.clearUsageCache(refreshed.identity);
+          logInfo('credential refreshed:', refreshed.identity);
+          return { ok: true, credential: refreshed, snapshot: await buildSnapshot({ detail: true, refresh: true }) };
+        })],
+        [ROUTE_PREFIX + '/accounts/import', jsonHandler(async req => {
+          const body = await readBody(req);
+          const input = body.raw ?? body.text ?? body;
+          const saved = store.set(input, { source: 'manual' });
+          client.clearUsageCache(saved.identity);
+          try { await client.refreshModels(true); adapter.setModels(client.models); } catch {}
+          refreshModelDiscovery();
+          logInfo('account imported:', saved.identity);
+          return { ok: true, credential: saved, snapshot: await buildSnapshot({ detail: true, refresh: true }) };
+        })],
+        [ROUTE_PREFIX + '/accounts/desktop', jsonHandler(async req => {
+          const body = await readBody(req);
+          const saved = store.importDesktopAuth(body.key);
+          client.clearUsageCache(saved.identity);
+          try { await client.refreshModels(true); adapter.setModels(client.models); } catch {}
+          refreshModelDiscovery();
+          logInfo('desktop account imported:', saved.identity);
+          return { ok: true, credential: saved, snapshot: await buildSnapshot({ detail: true, refresh: true }) };
+        })],
+        [ROUTE_PREFIX + '/accounts/select', jsonHandler(async req => {
+          const body = await readBody(req);
+          const selected = store.selectAccount(String(body.id || ''));
+          refreshModelDiscovery();
+          logInfo('account selected:', selected.identity);
+          return { ok: true, credential: selected, snapshot: await buildSnapshot({ detail: true, refresh: true }) };
+        })],
+        [ROUTE_PREFIX + '/accounts/remove', jsonHandler(async req => {
+          const body = await readBody(req);
+          const targetId = String(body.id || '');
+          store.removeAccount(targetId);
+          client.clearUsageCache(targetId);
+          refreshModelDiscovery();
+          logInfo('account removed:', targetId);
+          return { ok: true, snapshot: await buildSnapshot({ detail: true }) };
+        })],
         [ROUTE_PREFIX + '/models', jsonHandler(async req => {
           const body = await readBody(req);
           client.models = await client.listModels(Boolean(body.force));
           adapter.setModels(client.models);
           return client.models;
         })],
-        [ROUTE_PREFIX + '/usage', jsonHandler(() => client.usage())],
-        [ROUTE_PREFIX + '/welfare', jsonHandler(async req => {
-          if (req.method === 'GET') return client.welfareCampaigns();
-          const body = await readBody(req);
-          return client.claim(body.id);
+        [ROUTE_PREFIX + '/models/refresh', jsonHandler(async () => {
+          await client.refreshModels(true);
+          adapter.setModels(client.models);
+          refreshModelDiscovery();
+          logInfo('models refreshed:', client.models.length);
+          return { ok: true, snapshot: await buildSnapshot({ detail: true }) };
         })],
-        [ROUTE_PREFIX + '/shim/v1/models', (req, res) => handleLoopbackRequest(req, res, { adapter, bearerToken: config.shimToken || process.env.DSH_CODEARTS_SHIM_TOKEN })],
-        [ROUTE_PREFIX + '/shim/v1/chat/completions', (req, res) => handleLoopbackRequest(req, res, { adapter, bearerToken: config.shimToken || process.env.DSH_CODEARTS_SHIM_TOKEN })],
+        [ROUTE_PREFIX + '/models/save', jsonHandler(async req => {
+          const body = await readBody(req);
+          const patch = {};
+          if (Array.isArray(body.visibleModelIds)) {
+            patch.visibleModelIds = body.visibleModelIds.map(String);
+            patch.visibleModelsExplicit = true;
+          }
+          if (Array.isArray(body.imageModelIds)) {
+            patch.imageModelIds = body.imageModelIds.map(String);
+            patch.imageSelectionExplicit = true;
+          }
+          if (body.defaultEfforts && typeof body.defaultEfforts === 'object') {
+            const clean = {};
+            for (const [k, v] of Object.entries(body.defaultEfforts)) {
+              if (typeof v === 'string' && v.trim() !== '') clean[k] = v.trim().toLowerCase();
+            }
+            patch.defaultEfforts = clean;
+          }
+          if (body.contextOverrides && typeof body.contextOverrides === 'object') {
+            const cleanCtx = {};
+            for (const [k, v] of Object.entries(body.contextOverrides)) {
+              const num = Number(v);
+              if (Number.isFinite(num) && num > 0) cleanCtx[k] = Math.round(num);
+            }
+            patch.contextOverrides = cleanCtx;
+          }
+          await writeConfigPatch(patch);
+          refreshModelDiscovery();
+          logInfo('models config saved');
+          return { ok: true, snapshot: await buildSnapshot({ detail: true }) };
+        })],
+        [ROUTE_PREFIX + '/models/probe', jsonHandler(async req => {
+          const body = await readBody(req);
+          const modelId = String(body.modelId || '');
+          if (!modelId) throw new Error('缺少 modelId');
+          const result = await adapter.probeModel(modelId, body.speedtest === true);
+          probeStore.set(modelId, result);
+          if (!result.ok && result.error) recordFailure(modelId + ': ' + result.error);
+          return { ok: result.ok, probe: result, snapshot: await buildSnapshot() };
+        })],
+        [ROUTE_PREFIX + '/models/probe-batch', jsonHandler(async req => {
+          const body = await readBody(req);
+          const mode = String(body.mode || 'enabled');
+          const speedtest = mode === 'speedtest' || body.speedtest === true;
+          const live = readLiveConfig();
+          const allIds = client.models.map(m => m.id);
+          const targetIds = mode === 'all'
+            ? allIds
+            : (live.visibleModelsExplicit && Array.isArray(live.visibleModelIds)
+              ? allIds.filter(id => live.visibleModelIds.includes(id))
+              : allIds);
+          const results = [];
+          for (const modelId of targetIds) {
+            const resProbe = await adapter.probeModel(modelId, speedtest);
+            probeStore.set(modelId, resProbe);
+            if (!resProbe.ok && resProbe.error) recordFailure(modelId + ': ' + resProbe.error);
+            results.push(resProbe);
+          }
+          return { ok: true, results, snapshot: await buildSnapshot() };
+        })],
+        [ROUTE_PREFIX + '/usage', jsonHandler(() => client.usage({ force: true }))],
+        [ROUTE_PREFIX + '/welfare', jsonHandler(async req => {
+          if (req.method === 'GET') {
+            const campaigns = await client.welfareCampaigns();
+            return { campaigns, ...client.welfareLedgerSummary() };
+          }
+          const body = await readBody(req);
+          return client.claim(body.id ?? body.campaignId);
+        })],
+        [ROUTE_PREFIX + '/welfare/claim', jsonHandler(async req => {
+          const body = await readBody(req);
+          let targetId = String(body.campaignId ?? body.id ?? '');
+          if (!targetId) {
+            const list = await client.welfareCampaigns();
+            const firstClaimable = list.find(item => item.claimable) ?? list[0];
+            targetId = firstClaimable?.id ?? '';
+          }
+          const outcome = await client.claim(targetId);
+          client.clearUsageCache();
+          logInfo('welfare claim outcome:', outcome);
+          return { ok: outcome === 'Confirmed', outcome, snapshot: await buildSnapshot({ detail: true, refresh: true }) };
+        })],
+        [ROUTE_PREFIX + '/capabilities/save', jsonHandler(async req => {
+          const body = await readBody(req);
+          const patch = {};
+          if (typeof body.showComposerCredits === 'boolean') patch.showComposerCredits = body.showComposerCredits;
+          if (body.composerDockPosition === 'dock' || body.composerDockPosition === 'composer') patch.composerDockPosition = body.composerDockPosition;
+          if (typeof body.pollIntervalSec === 'number' && Number.isFinite(body.pollIntervalSec)) {
+            patch.pollIntervalSec = Math.max(30, Math.min(3600, Math.round(body.pollIntervalSec)));
+          }
+          if (typeof body.sidebarPanelEnabled === 'boolean') patch.sidebarPanelEnabled = body.sidebarPanelEnabled;
+          if (body.iconStyle === 'mono' || body.iconStyle === 'color') patch.iconStyle = body.iconStyle;
+          if (typeof body.stripHarnessIdentity === 'boolean') patch.stripHarnessIdentity = body.stripHarnessIdentity;
+          if (typeof body.poolFailoverEnabled === 'boolean') patch.poolFailoverEnabled = body.poolFailoverEnabled;
+          if (typeof body.baseUrl === 'string' && body.baseUrl.trim()) patch.baseUrl = body.baseUrl.trim().replace(/\/$/, '');
+          if (typeof body.apiBase === 'string' && body.apiBase.trim()) patch.apiBase = body.apiBase.trim().replace(/\/$/, '');
+          if (typeof body.sessionOpenCapability === 'string') patch.sessionOpenCapability = body.sessionOpenCapability.trim();
+          if (typeof body.sessionCloseCapability === 'string') patch.sessionCloseCapability = body.sessionCloseCapability.trim();
+          if (typeof body.credentialRefreshCapability === 'string') patch.credentialRefreshCapability = body.credentialRefreshCapability.trim();
+          if (typeof body.shimToken === 'string') patch.shimToken = body.shimToken;
+
+          const updated = await writeConfigPatch(patch);
+          client.setBases(updated.baseUrl, updated.apiBase);
+          if (updated.credentialRefreshCapability) {
+            globalThis.__codeartsHostCredentialRefresh = params => hostCall(updated.credentialRefreshCapability, params);
+          } else if (globalThis.__codeartsHostCredentialRefresh) {
+            delete globalThis.__codeartsHostCredentialRefresh;
+          }
+          logInfo('capabilities saved');
+          return buildSnapshot({ detail: true });
+        })],
+        [ROUTE_PREFIX + '/shim/v1/models', (req, res) => handleLoopbackRequest(req, res, { adapter, bearerToken: readLiveConfig().shimToken || process.env.DSH_CODEARTS_SHIM_TOKEN })],
+        [ROUTE_PREFIX + '/shim/v1/chat/completions', (req, res) => handleLoopbackRequest(req, res, { adapter, bearerToken: readLiveConfig().shimToken || process.env.DSH_CODEARTS_SHIM_TOKEN })],
       ];
-      for (const [routePath, handler] of routes) disposers.push(register(routePath, handler));
-      return () => {};
+      for (const [routePath, handler] of routes) routeDisposers.push(register(routePath, handler));
+      return () => {
+        for (const handle of routeDisposers) disposeHandle(handle);
+        routeDisposers.length = 0;
+      };
     });
-    if (typeof disposeWeb === 'function') disposers.push(disposeWeb);
+    if (disposeWeb !== undefined) disposers.push(() => disposeHandle(disposeWeb));
   }
 
-  const persistPath = async ops => {
-    if (typeof ctx.settings?.mutate === 'function') await ctx.settings.mutate(settingsNs, ops, undefined);
-    else if (typeof ctx.settings?.set === 'function') await ctx.settings.set(settingsNs, config);
-  };
+  refreshCatalogBackground();
+
+  ctx.effect?.(() => () => {
+    for (const dispose of disposers.splice(0)) disposeHandle(dispose);
+    if (globalThis.__codeartsHostCredentialRefresh) delete globalThis.__codeartsHostCredentialRefresh;
+  });
 
   if (typeof ctx.on === 'function') {
     ctx.on('loader/volatile-update', () => {
@@ -208,13 +646,19 @@ export async function apply(ctx, initialConfig) {
         if (config.credentialRefreshCapability) {
           globalThis.__codeartsHostCredentialRefresh = params => hostCall(config.credentialRefreshCapability, params);
         }
+        refreshModelDiscovery();
       } catch {}
     });
     ctx.on('dispose', () => {
-      for (const dispose of disposers) dispose();
+      for (const dispose of disposers.splice(0)) disposeHandle(dispose);
       if (globalThis.__codeartsHostCredentialRefresh) delete globalThis.__codeartsHostCredentialRefresh;
     });
   }
 
   return;
 }
+
+export { buildUpstreamPayload, CodeArtsAdapter, hostIsLoopback, originIsLoopback } from './adapter.js';
+export { canonicalQueryOf, canonicalUriOf, signRequest } from './signing.js';
+export { CodeArtsCredentialStore, normalizeCredential, redactCredential, safeErrorMessage } from './store.js';
+export { CodeArtsUpstreamClient } from './upstream.js';

@@ -1,9 +1,7 @@
 window.__ModuleLoader__.load({ id: "dsh-connect-codearts", factory: (require) => { var module = { exports: {} }; var exports = module.exports;
-var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
 var __getOwnPropNames = Object.getOwnPropertyNames;
-var __getProtoOf = Object.getPrototypeOf;
 var __hasOwnProp = Object.prototype.hasOwnProperty;
 var __export = (target, all) => {
   for (var name2 in all)
@@ -17,14 +15,6 @@ var __copyProps = (to, from, except, desc) => {
   }
   return to;
 };
-var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__getProtoOf(mod)) : {}, __copyProps(
-  // If the importer is in node compatibility mode or this is not an ESM
-  // file that has been converted to a CommonJS file using a Babel-
-  // compatible transform (i.e. "__esModule" has not been set), then set
-  // "default" to the CommonJS "module.exports" for node compatibility.
-  isNodeMode || !mod || !mod.__esModule ? __defProp(target, "default", { value: mod, enumerable: true }) : target,
-  mod
-));
 var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
 
 // src/client/index.tsx
@@ -35,11 +25,9 @@ __export(index_exports, {
   name: () => name
 });
 module.exports = __toCommonJS(index_exports);
-var import_react = __toESM(require("react"), 1);
 
 // src/constants.ts
 var PROVIDER = "codearts";
-var PLUGIN_VERSION = "0.1.0";
 var ROUTE_PREFIX = "/plugins/dsh-connect-codearts";
 var LOCALE_NS = "settings.codearts";
 var SETTINGS_SECTION_ID = "dsh-connect-codearts";
@@ -53,55 +41,1834 @@ var CREDIT_CACHE_TTL_MS = 10 * 60 * 1e3;
 var WELFARE_DAY_OFFSET_MS = 8 * 60 * 60 * 1e3;
 var WELFARE_MIN_GAP_MS = 10 * 60 * 1e3;
 
+// src/client/CodeArtsCard.tsx
+var import_react4 = require("react");
+
+// src/client/AccountPanel.tsx
+var import_react = require("react");
+var import_jsx_runtime = require("react/jsx-runtime");
+function formatExpire(ms) {
+  if (!ms || !Number.isFinite(ms)) return "\u968F\u8BA2\u9605\u5468\u671F";
+  try {
+    const d = new Date(ms);
+    const mm = String(d.getMonth() + 1).padStart(2, "0");
+    const dd = String(d.getDate()).padStart(2, "0");
+    const hh = String(d.getHours()).padStart(2, "0");
+    const mi = String(d.getMinutes()).padStart(2, "0");
+    return mm + "/" + dd + " " + hh + ":" + mi;
+  } catch {
+    return String(ms);
+  }
+}
+function AccountPanel(props) {
+  const { snapshot, apiFetch: apiFetch2, onUpdate } = props;
+  const [busy, setBusy] = (0, import_react.useState)();
+  const [err, setErr] = (0, import_react.useState)();
+  const [notice, setNotice] = (0, import_react.useState)();
+  const [rawPaste, setRawPaste] = (0, import_react.useState)("");
+  const [ak, setAk] = (0, import_react.useState)("");
+  const [sk, setSk] = (0, import_react.useState)("");
+  const [sts, setSts] = (0, import_react.useState)("");
+  const [domainId, setDomainId] = (0, import_react.useState)("");
+  const [userId, setUserId] = (0, import_react.useState)("");
+  const [userName, setUserName] = (0, import_react.useState)("");
+  const runAction = async (tag, fn) => {
+    setBusy(tag);
+    setErr(void 0);
+    setNotice(void 0);
+    try {
+      const msg = await fn();
+      if (msg) setNotice(msg);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(void 0);
+    }
+  };
+  const activeAccount = snapshot.accounts.find((a) => a.current) ?? snapshot.accounts[0];
+  const credits = snapshot.credits;
+  const campaigns = snapshot.welfare?.campaigns ?? [];
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-panel-stack", children: [
+    err ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsm-codearts-error", role: "alert", children: err }) : null,
+    notice ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsm-codearts-ok-banner", children: notice }) : null,
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "dsm-codearts-section", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-section-head", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h4", { className: "dsm-codearts-section-title", children: "\u5269\u4F59\u79EF\u5206" }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+          "button",
+          {
+            type: "button",
+            className: "dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm",
+            disabled: !!busy,
+            onClick: () => runAction("refresh", async () => {
+              const snap = await apiFetch2("/snapshot?detail=1&refresh=1");
+              onUpdate(snap);
+              return "\u5DF2\u5237\u65B0 CodeArts \u72B6\u6001\u4E0E\u79EF\u5206";
+            }),
+            children: busy === "refresh" ? "\u5237\u65B0\u4E2D\u2026" : "\u5237\u65B0\u72B6\u6001"
+          }
+        )
+      ] }),
+      credits ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-credits-hero", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsm-codearts-credits-num", children: credits.available.toLocaleString() }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsm-codearts-sub", children: credits.availableView || "\u79EF\u5206" }),
+          credits.expiring7dAmount ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsm-codearts-badge dsm-codearts-badge-amber", children: [
+            "7 \u5929\u5185\u5230\u671F ",
+            credits.expiring7dAmount.toLocaleString()
+          ] }) : null,
+          credits.nearestExpireAt ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsm-codearts-badge dsm-codearts-badge-gray", children: [
+            "\u6700\u8FD1\u5230\u671F ",
+            formatExpire(credits.nearestExpireAt)
+          ] }) : null,
+          credits.planName ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsm-codearts-badge dsm-codearts-badge-blue", children: [
+            "\u5957\u9910 ",
+            credits.planName
+          ] }) : null
+        ] }),
+        credits.credits.length > 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "dsm-codearts-pool-cards", children: credits.credits.map((row, idx) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-pool-card", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-pool-card-head", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsm-codearts-pool-card-name", children: row.name }),
+            /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsm-codearts-pool-card-val", children: [
+              row.remain.toLocaleString(),
+              " ",
+              row.total > row.remain ? "/ " + row.total.toLocaleString() : row.unit
+            ] })
+          ] }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsm-codearts-pool-card-sub", children: [
+            "\u5230\u671F\u65F6\u523B\uFF1A",
+            formatExpire(row.expireAt),
+            row.used > 0 ? " \xB7 \u5DF2\u7528 " + row.used.toLocaleString() : ""
+          ] })
+        ] }, row.name + "-" + idx)) }) : null,
+        credits.wallets.length > 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "dsm-codearts-row", children: credits.wallets.map((w, i) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsm-codearts-badge dsm-codearts-badge-gray", children: [
+          w.label,
+          "\uFF1A",
+          w.remain.toLocaleString(),
+          w.total ? " / " + w.total.toLocaleString() : "",
+          " ",
+          w.unit || ""
+        ] }, w.name + "-" + i)) }) : null
+      ] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsm-codearts-sub", children: snapshot.creditsError || "\u6682\u65E0\u79EF\u5206\u8BFB\u6570\uFF0C\u8BF7\u5148\u5728\u4E0B\u65B9\u5BFC\u5165\u6216\u6DFB\u52A0 CodeArts \u8D26\u53F7" }),
+      snapshot.accounts.length > 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-row", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsm-codearts-sub", children: "\u5F53\u524D\u8D26\u53F7\uFF1A" }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+          "select",
+          {
+            className: "dsm-codearts-select",
+            value: snapshot.activeAccountId || "",
+            disabled: !!busy,
+            onChange: (e) => runAction("select", async () => {
+              const res = await apiFetch2("/accounts/select", {
+                method: "POST",
+                body: JSON.stringify({ id: e.target.value })
+              });
+              onUpdate(res.snapshot);
+              return "\u5DF2\u5207\u6362\u5F53\u524D\u8D26\u53F7";
+            }),
+            children: snapshot.accounts.map((acc) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("option", { value: acc.id, children: [
+              acc.label,
+              " (AK \xB7\xB7\xB7",
+              acc.accessKeyTail,
+              ") ",
+              acc.expired ? "[\u5DF2\u8FC7\u671F]" : ""
+            ] }, acc.id))
+          }
+        ),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+          "button",
+          {
+            type: "button",
+            className: "dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm",
+            disabled: !!busy || !activeAccount,
+            onClick: () => runAction("credRefresh", async () => {
+              const res = await apiFetch2("/credential/refresh", {
+                method: "POST",
+                body: JSON.stringify({})
+              });
+              onUpdate(res.snapshot);
+              return "\u5DF2\u5411\u5BBF\u4E3B\u8BF7\u6C42\u7EED\u671F\u51ED\u636E";
+            }),
+            children: busy === "credRefresh" ? "\u7EED\u671F\u4E2D\u2026" : "\u7EED\u671F\u4EE4\u724C"
+          }
+        ),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+          "button",
+          {
+            type: "button",
+            className: "dsm-codearts-btn dsm-codearts-btn-danger dsm-codearts-btn-sm",
+            disabled: !!busy || !activeAccount,
+            onClick: () => runAction("remove", async () => {
+              const res = await apiFetch2("/accounts/remove", {
+                method: "POST",
+                body: JSON.stringify({ id: activeAccount?.id })
+              });
+              onUpdate(res.snapshot);
+              return "\u5DF2\u79FB\u9664\u8D26\u53F7";
+            }),
+            children: "\u79FB\u9664\u8D26\u53F7"
+          }
+        )
+      ] }) : null
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "dsm-codearts-section", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-section-head", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h4", { className: "dsm-codearts-section-title", children: "\u6BCF\u65E5\u798F\u5229\u4E0E\u6D3B\u52A8\u9886\u53D6" }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-row", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+            "button",
+            {
+              type: "button",
+              className: "dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm",
+              disabled: !!busy || !activeAccount,
+              onClick: () => runAction("welfareRefresh", async () => {
+                const snap = await apiFetch2("/snapshot?detail=1");
+                onUpdate(snap);
+                return "\u5DF2\u5237\u65B0\u53EF\u9886\u798F\u5229\u5217\u8868";
+              }),
+              children: "\u5237\u65B0\u798F\u5229"
+            }
+          ),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+            "button",
+            {
+              type: "button",
+              className: "dsm-codearts-btn dsm-codearts-btn-primary dsm-codearts-btn-sm",
+              disabled: !!busy || !activeAccount,
+              onClick: () => runAction("welfareClaim", async () => {
+                const res = await apiFetch2("/welfare/claim", {
+                  method: "POST",
+                  body: JSON.stringify({})
+                });
+                onUpdate(res.snapshot);
+                return "\u798F\u5229\u9886\u53D6\u7ED3\u679C\uFF1A" + res.outcome;
+              }),
+              children: busy === "welfareClaim" ? "\u9886\u53D6\u4E2D\u2026" : "\u9886\u53D6\u4ECA\u65E5\u798F\u5229"
+            }
+          )
+        ] })
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-row", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsm-codearts-sub", children: [
+          "\u4ECA\u65E5\u53F0\u8D26\u6B21\u6570\uFF1A",
+          snapshot.welfare.todayAttempts,
+          " / ",
+          snapshot.welfare.maxAttempts,
+          "\uFF08\u6700\u5C0F\u95F4\u9694 10 \u5206\u949F\uFF0C\u5E42\u7B49\u952E\u5148\u843D\u76D8\u540E\u56DE\u8BFB\u786E\u8BA4\uFF09"
+        ] }),
+        snapshot.welfare.lastOutcome ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsm-codearts-badge dsm-codearts-badge-blue", children: [
+          "\u6700\u8FD1\u7ED3\u679C\uFF1A",
+          snapshot.welfare.lastOutcome
+        ] }) : null
+      ] }),
+      snapshot.welfare.campaignsError ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsm-codearts-sub", children: snapshot.welfare.campaignsError }) : null,
+      campaigns.length > 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "dsm-codearts-pool-cards", children: campaigns.map((item) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-candidate", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-candidate-meta", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-candidate-title", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: item.title || item.type || item.campaignId }),
+            item.benefitAmount ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsm-codearts-badge dsm-codearts-badge-green", children: [
+              "+",
+              item.benefitAmount,
+              " ",
+              item.benefitUnit || "\u79EF\u5206"
+            ] }) : null,
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: item.claimable ? "dsm-codearts-badge dsm-codearts-badge-blue" : "dsm-codearts-badge dsm-codearts-badge-gray", children: item.status || (item.claimable ? "\u53EF\u9886\u53D6" : "\u4E0D\u53EF\u9886\u53D6") })
+          ] }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsm-codearts-code", children: item.campaignId })
+        ] }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+          "button",
+          {
+            type: "button",
+            className: "dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm",
+            disabled: !!busy || !item.claimable,
+            onClick: () => runAction("claim-" + item.campaignId, async () => {
+              const res = await apiFetch2("/welfare/claim", {
+                method: "POST",
+                body: JSON.stringify({ campaignId: item.campaignId })
+              });
+              onUpdate(res.snapshot);
+              return "\u6D3B\u52A8 " + (item.title || item.campaignId) + " \u7ED3\u679C\uFF1A" + res.outcome;
+            }),
+            children: "\u9886\u53D6"
+          }
+        )
+      ] }, item.campaignId)) }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsm-codearts-sub", children: activeAccount ? "\u6682\u65E0\u53EF\u5C55\u793A\u7684\u6D3B\u52A8\u6761\u76EE\uFF0C\u53EF\u70B9\u51FB\u300C\u5237\u65B0\u798F\u5229\u300D\u6216\u300C\u9886\u53D6\u4ECA\u65E5\u798F\u5229\u300D" : "\u5BFC\u5165\u8D26\u53F7\u540E\u53EF\u62C9\u53D6\u4E0E\u9886\u53D6 CodeArts \u798F\u5229\u6D3B\u52A8" })
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "dsm-codearts-section", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-section-head", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h4", { className: "dsm-codearts-section-title", children: "\u672C\u673A CodeArts \u5BA2\u6237\u7AEF\u51ED\u636E" }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+          "button",
+          {
+            type: "button",
+            className: "dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm",
+            disabled: !!busy,
+            onClick: () => runAction("rescan", async () => {
+              const snap = await apiFetch2("/snapshot?detail=1");
+              onUpdate(snap);
+              return "\u5DF2\u91CD\u65B0\u626B\u63CF\u672C\u673A\u51ED\u636E\u6587\u4EF6";
+            }),
+            children: "\u91CD\u65B0\u626B\u63CF\u672C\u673A"
+          }
+        )
+      ] }),
+      snapshot.desktopCandidates.length > 0 ? snapshot.desktopCandidates.map((cand) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-candidate", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-candidate-meta", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-candidate-title", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+              cand.label,
+              " (AK \xB7\xB7\xB7",
+              cand.accessKeyTail,
+              ")"
+            ] }),
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: cand.expired ? "dsm-codearts-badge dsm-codearts-badge-amber" : "dsm-codearts-badge dsm-codearts-badge-green", children: cand.expired ? "STS \u5DF2\u8FC7\u671F" : "\u6709\u6548" }),
+            cand.hasDpop ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsm-codearts-badge dsm-codearts-badge-blue", children: "DPoP" }) : null,
+            cand.alreadyAdded ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsm-codearts-badge dsm-codearts-badge-gray", children: "\u5DF2\u5BFC\u5165" }) : null
+          ] }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsm-codearts-sub", children: [
+            "\u6765\u6E90\uFF1A",
+            cand.source,
+            cand.expiresAt ? " \xB7 \u5230\u671F " + formatExpire(cand.expiresAt) : ""
+          ] })
+        ] }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+          "button",
+          {
+            type: "button",
+            className: "dsm-codearts-btn dsm-codearts-btn-primary dsm-codearts-btn-sm",
+            disabled: !!busy,
+            onClick: () => runAction("desktop-" + cand.key, async () => {
+              const res = await apiFetch2("/accounts/desktop", {
+                method: "POST",
+                body: JSON.stringify({ key: cand.key })
+              });
+              onUpdate(res.snapshot);
+              return "\u5DF2\u5BFC\u5165\u672C\u673A CodeArts \u51ED\u636E";
+            }),
+            children: cand.alreadyAdded ? "\u91CD\u65B0\u540C\u6B65" : "\u4E00\u952E\u5BFC\u5165"
+          }
+        )
+      ] }, cand.key)) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsm-codearts-sub", children: "\u672A\u5728\u672C\u673A\u68C0\u6D4B\u5230 ~/.dsh/.codearts-auth.json \u51ED\u636E\u6587\u4EF6\u3002" })
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "dsm-codearts-section", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h4", { className: "dsm-codearts-section-title", children: "\u624B\u52A8\u5BFC\u5165 / \u6DFB\u52A0\u8D26\u53F7\u51ED\u636E" }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-field", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsm-codearts-field-label", children: "\u5FEB\u901F\u7C98\u8D34 JSON \u6216 AK / SK \u6587\u672C\uFF08\u53EF\u9009\uFF09" }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+          "textarea",
+          {
+            className: "dsm-codearts-textarea",
+            placeholder: '\u652F\u6301\u76F4\u63A5\u7C98\u8D34 {"accessKeyId":"...","secretAccessKey":"...","securityToken":"..."} \u6216 AK=xxx / SK=xxx',
+            value: rawPaste,
+            onChange: (e) => setRawPaste(e.target.value)
+          }
+        ),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "dsm-codearts-row", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+          "button",
+          {
+            type: "button",
+            className: "dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm",
+            disabled: !!busy || !rawPaste.trim(),
+            onClick: () => runAction("importRaw", async () => {
+              const res = await apiFetch2("/accounts/import", {
+                method: "POST",
+                body: JSON.stringify({ raw: rawPaste.trim() })
+              });
+              onUpdate(res.snapshot);
+              setRawPaste("");
+              return "\u5DF2\u89E3\u6790\u5E76\u4FDD\u5B58 CodeArts \u8D26\u53F7\u51ED\u636E";
+            }),
+            children: "\u89E3\u6790\u5E76\u5BFC\u5165"
+          }
+        ) })
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-field-grid", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: "dsm-codearts-field", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsm-codearts-field-label", children: "Access Key ID *" }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+            "input",
+            {
+              className: "dsm-codearts-input",
+              type: "text",
+              placeholder: "\u8F93\u5165 AK",
+              value: ak,
+              onChange: (e) => setAk(e.target.value)
+            }
+          )
+        ] }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: "dsm-codearts-field", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsm-codearts-field-label", children: "Secret Access Key *" }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+            "input",
+            {
+              className: "dsm-codearts-input",
+              type: "password",
+              placeholder: "\u8F93\u5165 SK",
+              value: sk,
+              onChange: (e) => setSk(e.target.value)
+            }
+          )
+        ] }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: "dsm-codearts-field", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsm-codearts-field-label", children: "Security Token\uFF08\u53EF\u9009\uFF09" }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+            "input",
+            {
+              className: "dsm-codearts-input",
+              type: "password",
+              placeholder: "\u4E34\u65F6 STS Token",
+              value: sts,
+              onChange: (e) => setSts(e.target.value)
+            }
+          )
+        ] }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: "dsm-codearts-field", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsm-codearts-field-label", children: "Domain ID\uFF08\u53EF\u9009\uFF09" }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+            "input",
+            {
+              className: "dsm-codearts-input",
+              type: "text",
+              placeholder: "\u534E\u4E3A\u4E91 Domain ID",
+              value: domainId,
+              onChange: (e) => setDomainId(e.target.value)
+            }
+          )
+        ] }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: "dsm-codearts-field", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsm-codearts-field-label", children: "User ID\uFF08\u53EF\u9009\uFF09" }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+            "input",
+            {
+              className: "dsm-codearts-input",
+              type: "text",
+              placeholder: "\u534E\u4E3A\u4E91 User ID",
+              value: userId,
+              onChange: (e) => setUserId(e.target.value)
+            }
+          )
+        ] }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: "dsm-codearts-field", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsm-codearts-field-label", children: "\u663E\u793A\u540D\u79F0\uFF08\u53EF\u9009\uFF09" }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+            "input",
+            {
+              className: "dsm-codearts-input",
+              type: "text",
+              placeholder: "\u4F8B\u5982\uFF1A\u4E3B\u8D26\u53F7 / Trial",
+              value: userName,
+              onChange: (e) => setUserName(e.target.value)
+            }
+          )
+        ] })
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "dsm-codearts-row", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+        "button",
+        {
+          type: "button",
+          className: "dsm-codearts-btn dsm-codearts-btn-primary",
+          disabled: !!busy || !ak.trim() || !sk.trim(),
+          onClick: () => runAction("saveManual", async () => {
+            const res = await apiFetch2("/accounts/import", {
+              method: "POST",
+              body: JSON.stringify({
+                accessKeyId: ak.trim(),
+                secretAccessKey: sk.trim(),
+                securityToken: sts.trim() || void 0,
+                domainId: domainId.trim() || void 0,
+                userId: userId.trim() || void 0,
+                userName: userName.trim() || void 0
+              })
+            });
+            onUpdate(res.snapshot);
+            setAk("");
+            setSk("");
+            setSts("");
+            return "\u8D26\u53F7\u51ED\u636E\u5DF2\u52A0\u5BC6\u6743\u9650\u843D\u76D8";
+          }),
+          children: "\u4FDD\u5B58\u8D26\u53F7"
+        }
+      ) })
+    ] })
+  ] });
+}
+
+// src/client/CapabilitiesPanel.tsx
+var import_react2 = require("react");
+var import_jsx_runtime2 = require("react/jsx-runtime");
+function CapabilitiesPanel(props) {
+  const { snapshot, apiFetch: apiFetch2, onUpdate, onSidebarPanelChanged } = props;
+  const caps = snapshot.capabilities;
+  const [showComposerCredits, setShowComposerCredits] = (0, import_react2.useState)(caps.showComposerCredits);
+  const [composerDockPosition, setComposerDockPosition] = (0, import_react2.useState)(caps.composerDockPosition);
+  const [iconStyle, setIconStyle] = (0, import_react2.useState)(caps.iconStyle);
+  const [pollIntervalSec, setPollIntervalSec] = (0, import_react2.useState)(caps.pollIntervalSec);
+  const [sidebarEnabled, setSidebarEnabled] = (0, import_react2.useState)(caps.sidebarPanelEnabled);
+  const [stripHarnessIdentity, setStripHarnessIdentity] = (0, import_react2.useState)(caps.stripHarnessIdentity);
+  const [poolFailoverEnabled, setPoolFailoverEnabled] = (0, import_react2.useState)(caps.poolFailoverEnabled);
+  const [baseUrl, setBaseUrl] = (0, import_react2.useState)(caps.baseUrl);
+  const [apiBase, setApiBase] = (0, import_react2.useState)(caps.apiBase);
+  const [sessionOpenCapability, setSessionOpenCapability] = (0, import_react2.useState)(caps.sessionOpenCapability);
+  const [sessionCloseCapability, setSessionCloseCapability] = (0, import_react2.useState)(caps.sessionCloseCapability);
+  const [credentialRefreshCapability, setCredentialRefreshCapability] = (0, import_react2.useState)(caps.credentialRefreshCapability);
+  const [busy, setBusy] = (0, import_react2.useState)(false);
+  const [sidebarBusy, setSidebarBusy] = (0, import_react2.useState)(false);
+  const [err, setErr] = (0, import_react2.useState)();
+  const [notice, setNotice] = (0, import_react2.useState)();
+  (0, import_react2.useEffect)(() => {
+    setShowComposerCredits(caps.showComposerCredits);
+    setComposerDockPosition(caps.composerDockPosition);
+    setIconStyle(caps.iconStyle);
+    setPollIntervalSec(caps.pollIntervalSec);
+    setSidebarEnabled(caps.sidebarPanelEnabled);
+    setStripHarnessIdentity(caps.stripHarnessIdentity);
+    setPoolFailoverEnabled(caps.poolFailoverEnabled);
+    setBaseUrl(caps.baseUrl);
+    setApiBase(caps.apiBase);
+    setSessionOpenCapability(caps.sessionOpenCapability);
+    setSessionCloseCapability(caps.sessionCloseCapability);
+    setCredentialRefreshCapability(caps.credentialRefreshCapability);
+  }, [JSON.stringify(caps)]);
+  const toggleSidebar = async (enabled) => {
+    const prev = sidebarEnabled;
+    setSidebarBusy(true);
+    setErr(void 0);
+    setNotice(void 0);
+    setSidebarEnabled(enabled);
+    try {
+      const snap = await apiFetch2("/capabilities/save", {
+        method: "POST",
+        body: JSON.stringify({ sidebarPanelEnabled: enabled })
+      });
+      onUpdate(snap);
+      onSidebarPanelChanged?.(snap.capabilities.sidebarPanelEnabled);
+      setNotice(snap.capabilities.sidebarPanelEnabled ? "\u5DF2\u542F\u7528\u5DE6\u4FA7\u8FB9\u680F\u72EC\u7ACB\u5165\u53E3" : "\u5DF2\u5173\u95ED\u5DE6\u4FA7\u8FB9\u680F\u72EC\u7ACB\u5165\u53E3");
+    } catch (e) {
+      setSidebarEnabled(prev);
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSidebarBusy(false);
+    }
+  };
+  const saveAll = async () => {
+    setBusy(true);
+    setErr(void 0);
+    setNotice(void 0);
+    try {
+      const snap = await apiFetch2("/capabilities/save", {
+        method: "POST",
+        body: JSON.stringify({
+          showComposerCredits,
+          composerDockPosition,
+          iconStyle,
+          pollIntervalSec: Number(pollIntervalSec) || 300,
+          stripHarnessIdentity,
+          poolFailoverEnabled,
+          baseUrl,
+          apiBase,
+          sessionOpenCapability,
+          sessionCloseCapability,
+          credentialRefreshCapability
+        })
+      });
+      onUpdate(snap);
+      setNotice("\u754C\u9762\u4E0E\u80FD\u529B\u914D\u7F6E\u5DF2\u4FDD\u5B58");
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dsm-codearts-panel-stack", children: [
+    err ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("p", { className: "dsm-codearts-error", role: "alert", children: err }) : null,
+    notice ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("p", { className: "dsm-codearts-ok-banner", children: notice }) : null,
+    /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dsm-codearts-pref-group", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("h4", { className: "dsm-codearts-section-title", children: "\u754C\u9762\u663E\u793A\u4E0E\u79EF\u5206\u80F6\u56CA" }),
+      /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dsm-codearts-prefs", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("label", { className: "dsm-codearts-pref", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(
+            "input",
+            {
+              type: "checkbox",
+              checked: showComposerCredits,
+              onChange: (e) => setShowComposerCredits(e.target.checked)
+            }
+          ),
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("span", { className: "dsm-codearts-pref-copy", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dsm-codearts-pref-label", children: "\u5728\u5BF9\u8BDD\u6846\u663E\u793A CodeArts \u5269\u4F59\u79EF\u5206\u8BFB\u6570" }),
+            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dsm-codearts-pref-hint", children: "\u9009\u62E9 CodeArts \u6A21\u578B\u65F6\u5728\u5BF9\u8BDD\u8F93\u5165\u6846\u9644\u8FD1\u663E\u793A\u79EF\u5206\u80F6\u56CA\uFF0C\u70B9\u51FB\u53EF\u5207\u53F7\u4E0E\u5237\u65B0\u3002" })
+          ] })
+        ] }),
+        /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dsm-codearts-row", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dsm-codearts-sub", children: "\u79EF\u5206\u663E\u793A\u4F4D\u7F6E\uFF1A" }),
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)(
+            "select",
+            {
+              className: "dsm-codearts-select",
+              value: composerDockPosition,
+              onChange: (e) => setComposerDockPosition(e.target.value === "dock" ? "dock" : "composer"),
+              children: [
+                /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("option", { value: "composer", children: "\u8F93\u5165\u6846\u53F3\u4FA7\u5DE5\u5177\u680F" }),
+                /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("option", { value: "dock", children: "\u8F93\u5165\u6846\u5E95\u90E8\u72B6\u6001\u680F" })
+              ]
+            }
+          ),
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dsm-codearts-sub", children: "\u56FE\u6807\u98CE\u683C\uFF1A" }),
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)(
+            "select",
+            {
+              className: "dsm-codearts-select",
+              value: iconStyle,
+              onChange: (e) => setIconStyle(e.target.value === "mono" ? "mono" : "color"),
+              children: [
+                /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("option", { value: "color", children: "\u5F69\u8272\u54C1\u724C\u56FE\u6807" }),
+                /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("option", { value: "mono", children: "\u5355\u8272\u6781\u7B80\u56FE\u6807" })
+              ]
+            }
+          ),
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dsm-codearts-sub", children: "\u8F6E\u8BE2\u95F4\u9694\uFF1A" }),
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)(
+            "select",
+            {
+              className: "dsm-codearts-select",
+              value: String(pollIntervalSec),
+              onChange: (e) => setPollIntervalSec(Number(e.target.value) || 300),
+              children: [
+                /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("option", { value: "60", children: "1 \u5206\u949F" }),
+                /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("option", { value: "300", children: "5 \u5206\u949F" }),
+                /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("option", { value: "600", children: "10 \u5206\u949F" }),
+                /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("option", { value: "1800", children: "30 \u5206\u949F" })
+              ]
+            }
+          )
+        ] })
+      ] })
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dsm-codearts-pref-group", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("h4", { className: "dsm-codearts-section-title", children: "\u72EC\u7ACB\u5168\u5C4F\u9875\u9762" }),
+      /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("label", { className: "dsm-codearts-pref", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(
+          "input",
+          {
+            type: "checkbox",
+            checked: sidebarEnabled,
+            disabled: sidebarBusy,
+            onChange: (e) => {
+              void toggleSidebar(e.target.checked);
+            }
+          }
+        ),
+        /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("span", { className: "dsm-codearts-pref-copy", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dsm-codearts-pref-label", children: "\u5728\u5DE6\u4FA7\u8FB9\u680F\u663E\u793A CodeArts \u72EC\u7ACB\u5165\u53E3" }),
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dsm-codearts-pref-hint", children: "\u5F00\u542F\u540E\u53EF\u5728\u4E3B\u754C\u9762\u4FA7\u8FB9\u680F\u76F4\u63A5\u6253\u5F00\u5B8C\u6574\u7BA1\u7406\u9875\u9762\uFF0C\u65E0\u9700\u53CD\u590D\u8FDB\u5165\u8BBE\u7F6E\u5F39\u7A97\u3002" })
+        ] })
+      ] })
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dsm-codearts-pref-group", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("h4", { className: "dsm-codearts-section-title", children: "\u4E0A\u6E38\u7F51\u5173\u3001\u8D26\u53F7\u6C60\u4E0E\u5BBF\u4E3B\u80FD\u529B" }),
+      /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dsm-codearts-prefs", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("label", { className: "dsm-codearts-pref", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(
+            "input",
+            {
+              type: "checkbox",
+              checked: stripHarnessIdentity,
+              onChange: (e) => setStripHarnessIdentity(e.target.checked)
+            }
+          ),
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("span", { className: "dsm-codearts-pref-copy", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dsm-codearts-pref-label", children: "\u5265\u79BB\u5916\u90E8 Agent \u8EAB\u4EFD\u5934\uFF08stripHarnessIdentity\uFF09" }),
+            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dsm-codearts-pref-hint", children: "\u4EC5\u5411 CodeArts \u53D1\u9001\u63D2\u4EF6\u7EA6\u5B9A\u7684 plugin-name / user-agent\uFF0C\u907F\u514D\u6CC4\u9732\u5176\u5B83\u5BA2\u6237\u7AEF\u7279\u5F81\u3002" })
+          ] })
+        ] }),
+        /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("label", { className: "dsm-codearts-pref", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(
+            "input",
+            {
+              type: "checkbox",
+              checked: poolFailoverEnabled,
+              onChange: (e) => setPoolFailoverEnabled(e.target.checked)
+            }
+          ),
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("span", { className: "dsm-codearts-pref-copy", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dsm-codearts-pref-label", children: "\u591A\u8D26\u53F7\u987A\u5E8F\u914D\u7F6E\uFF08\u4E0D\u8DE8\u8D26\u53F7\u590D\u7528\u4F1A\u8BDD ID\uFF09" }),
+            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dsm-codearts-pref-hint", children: "\u6BCF\u4E2A\u8D26\u53F7\u4ECD\u4E25\u683C\u4F7F\u7528\u5BBF\u4E3B\u4E3A\u5176\u72EC\u7ACB\u5F00\u542F\u7684 User-Session-Id\uFF0C\u7EDD\u4E0D\u8DE8\u8D26\u53F7\u5171\u4EAB\u69FD\u4F4D\u3002" })
+          ] })
+        ] })
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dsm-codearts-field-grid", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("label", { className: "dsm-codearts-field", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dsm-codearts-field-label", children: "\u533A\u57DF\u7F51\u5173 Base URL" }),
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("input", { className: "dsm-codearts-input", value: baseUrl, onChange: (e) => setBaseUrl(e.target.value) })
+        ] }),
+        /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("label", { className: "dsm-codearts-field", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dsm-codearts-field-label", children: "\u798F\u5229\u7F51\u5173 API Base" }),
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("input", { className: "dsm-codearts-input", value: apiBase, onChange: (e) => setApiBase(e.target.value) })
+        ] }),
+        /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("label", { className: "dsm-codearts-field", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dsm-codearts-field-label", children: "\u5BBF\u4E3B Session Open \u80FD\u529B\u540D" }),
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("input", { className: "dsm-codearts-input", placeholder: "\u4F8B\u5982 codearts.session.open", value: sessionOpenCapability, onChange: (e) => setSessionOpenCapability(e.target.value) })
+        ] }),
+        /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("label", { className: "dsm-codearts-field", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dsm-codearts-field-label", children: "\u5BBF\u4E3B Session Close \u80FD\u529B\u540D" }),
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("input", { className: "dsm-codearts-input", placeholder: "\u4F8B\u5982 codearts.session.close", value: sessionCloseCapability, onChange: (e) => setSessionCloseCapability(e.target.value) })
+        ] }),
+        /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("label", { className: "dsm-codearts-field", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dsm-codearts-field-label", children: "\u5BBF\u4E3B Credential Refresh \u80FD\u529B\u540D" }),
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("input", { className: "dsm-codearts-input", placeholder: "\u4F8B\u5982 credential.codearts.refresh", value: credentialRefreshCapability, onChange: (e) => setCredentialRefreshCapability(e.target.value) })
+        ] })
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { className: "dsm-codearts-save-bar", children: /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(
+        "button",
+        {
+          type: "button",
+          className: "dsm-codearts-btn dsm-codearts-btn-primary",
+          disabled: busy,
+          onClick: () => {
+            void saveAll();
+          },
+          children: busy ? "\u4FDD\u5B58\u4E2D\u2026" : "\u4FDD\u5B58\u754C\u9762\u4E0E\u80FD\u529B\u914D\u7F6E"
+        }
+      ) })
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dsm-codearts-pref-group", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("h4", { className: "dsm-codearts-section-title", children: "\u4E0A\u6E38\u534F\u8BAE\u4FDD\u62A4\uFF08\u5DF2\u5185\u7F6E\u542F\u7528\uFF09" }),
+      /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("ul", { className: "dsm-codearts-sub", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("li", { children: "\u53CC\u4E3B\u673A\u7B7E\u540D\u5206\u79BB\uFF1Asnap-access \u533A\u57DF API \u4E0D\u7B7E Host\uFF1Bopengw \u798F\u5229\u63A5\u53E3\u7B7E Host \u4E14 domainless\u3002" }),
+        /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("li", { children: "\u4F1A\u8BDD\u9694\u79BB\uFF1AUser-Session-Id \u4E25\u683C\u6765\u81EA\u5BBF\u4E3B sessionOpen\uFF0C\u7F3A\u5931\u65F6\u4E0D\u4F2A\u9020\u3001\u4E0D\u8DE8\u8D26\u53F7\u590D\u7528\u3002" }),
+        /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("li", { children: "\u6A21\u578B\u7EAA\u5F8B\uFF1Aid \u5927\u5C0F\u5199\u654F\u611F\u67E5\u627E\u5E76\u900F\u4F20\u4E0A\u6E38\u771F\u540D\uFF1B\u798F\u5229\u6E90\u81EA\u52A8\u9644\u5E26 maas_type=benefit\uFF1B\u7A7A\u76EE\u5F55\u4E0D\u786C\u7F16\u7801\u515C\u5E95\u3002" }),
+        /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("li", { children: "\u79EF\u5206\u4E0E\u798F\u5229\uFF1AexpireAt \u4FDD\u6301 now..now+7d \u7EDD\u5BF9\u6BEB\u79D2\uFF1B\u603B\u8BA1\u4E0E\u5206\u9879\u5BB9\u5DEE\u53BB\u91CD\uFF1B\u798F\u5229\u5E42\u7B49\u952E\u5148\u843D\u76D8\u518D\u56DE\u8BFB\u786E\u8BA4\u3002" })
+      ] })
+    ] })
+  ] });
+}
+
+// src/client/DiagPanel.tsx
+var import_jsx_runtime3 = require("react/jsx-runtime");
+function DiagPanel(props) {
+  const { snapshot } = props;
+  const active = snapshot.accounts.find((a) => a.current) ?? snapshot.accounts[0];
+  const hostCaps = snapshot.hostCapabilities;
+  return /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsm-codearts-panel-stack", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsm-codearts-diag-grid", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsm-codearts-diag-row", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsm-codearts-diag-label", children: "\u63D2\u4EF6\u6807\u8BC6 / \u7248\u672C" }),
+        /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("span", { className: "dsm-codearts-diag-mono", children: [
+          snapshot.plugin,
+          " \xB7 v",
+          snapshot.version
+        ] })
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsm-codearts-diag-row", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsm-codearts-diag-label", children: "\u4F9B\u5E94\u5546 ID / \u533A\u57DF\u7F51\u5173" }),
+        /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("span", { className: "dsm-codearts-diag-mono", children: [
+          snapshot.providerId,
+          " \xB7 ",
+          snapshot.origin
+        ] })
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsm-codearts-diag-row", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsm-codearts-diag-label", children: "\u798F\u5229\u7F51\u5173" }),
+        /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsm-codearts-diag-mono", children: snapshot.apiBase })
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsm-codearts-diag-row", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsm-codearts-diag-label", children: "\u5F53\u524D\u8D26\u53F7" }),
+        /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { children: active ? active.label + " (AK \xB7\xB7\xB7" + active.accessKeyTail + ")" + (active.expired ? " \xB7 STS \u5DF2\u8FC7\u671F" : "") : "\u672A\u914D\u7F6E" })
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsm-codearts-diag-row", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsm-codearts-diag-label", children: "\u7EED\u671F\u80FD\u529B\u5C31\u7EEA\u5EA6" }),
+        /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { children: active ? active.canRefresh && hostCaps.credentialRefreshConfigured ? "PKCE/Refresh \u5C31\u7EEA + \u5BBF\u4E3B\u80FD\u529B\u5DF2\u914D\u7F6E" : "\u9700\u5BBF\u4E3B\u914D\u7F6E credentialRefreshCapability \u4E14\u51ED\u636E\u542B PKCE \u4E0A\u4E0B\u6587" : "\u672A\u767B\u5F55" })
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsm-codearts-diag-row", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsm-codearts-diag-label", children: "\u5BBF\u4E3B\u4F1A\u8BDD\u80FD\u529B" }),
+        /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("span", { children: [
+          "sessionOpen: ",
+          hostCaps.sessionOpenConfigured ? "\u5DF2\u914D\u7F6E" : "\u672A\u914D\u7F6E",
+          " \xB7 sessionClose: ",
+          hostCaps.sessionCloseConfigured ? "\u5DF2\u914D\u7F6E" : "\u672A\u914D\u7F6E"
+        ] })
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsm-codearts-diag-row", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsm-codearts-diag-label", children: "\u76EE\u5F55\u540C\u6B65\u4E0E\u544A\u8B66" }),
+        /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("span", { children: [
+          snapshot.models.length,
+          " \u4E2A\u6A21\u578B",
+          snapshot.catalogRefreshedAtMs ? " (" + new Date(snapshot.catalogRefreshedAtMs).toLocaleTimeString() + ")" : "",
+          snapshot.catalogWarnings.length > 0 ? " \xB7 " + snapshot.catalogWarnings[0] : ""
+        ] })
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsm-codearts-diag-row", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsm-codearts-diag-label", children: "\u5DF2\u542F\u7528\u6A21\u578B" }),
+        /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("span", { children: [
+          snapshot.visibleModelIds.length,
+          " / ",
+          snapshot.models.length
+        ] })
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsm-codearts-diag-row", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsm-codearts-diag-label", children: "\u6700\u8FD1\u5931\u8D25\u8BB0\u5F55" }),
+        /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsm-codearts-diag-mono", children: snapshot.recentFailures.length > 0 ? snapshot.recentFailures.join(" | ") : "\u65E0\u5F02\u5E38" })
+      ] })
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("section", { className: "dsm-codearts-section", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("h4", { className: "dsm-codearts-section-title", children: "\u8FD0\u884C\u65E5\u5FD7\uFF08\u5DF2\u8131\u654F\uFF09" }),
+      /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "dsm-codearts-log-list", children: snapshot.logs.length > 0 ? snapshot.logs.map((line, i) => /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { children: line }, i)) : /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { children: "\u6682\u65E0\u65E5\u5FD7" }) })
+    ] })
+  ] });
+}
+
+// src/client/ModelsPanel.tsx
+var import_react3 = require("react");
+var import_jsx_runtime4 = require("react/jsx-runtime");
+var BUDGET_PRESETS = [
+  { label: "\u9ED8\u8BA4", value: 0 },
+  { label: "64K", value: 65536 },
+  { label: "128K", value: 131072 },
+  { label: "200K", value: 2e5 },
+  { label: "256K", value: 262144 },
+  { label: "512K", value: 524288 },
+  { label: "1M", value: 1e6 }
+];
+var EFFORT_LABELS = {
+  off: "\u5173\u95ED\u601D\u8003",
+  low: "\u4F4E",
+  medium: "\u4E2D",
+  high: "\u9AD8",
+  max: "\u6700\u5927"
+};
+function fmtK(tokens) {
+  if (!tokens || tokens <= 0) return "\u2014";
+  if (tokens >= 1e6) return (tokens / 1e6).toFixed(1).replace(/\.0$/, "") + "M";
+  if (tokens >= 1e3) return Math.round(tokens / 1e3) + "K";
+  return String(tokens);
+}
+function sameArr(a, b) {
+  if (a.length !== b.length) return false;
+  const sa = [...a].sort();
+  const sb = [...b].sort();
+  return sa.every((v, i) => v === sb[i]);
+}
+function sameDict(a, b) {
+  const ka = Object.keys(a).filter((k) => a[k] !== void 0 && a[k] !== "" && a[k] !== 0).sort();
+  const kb = Object.keys(b).filter((k) => b[k] !== void 0 && b[k] !== "" && b[k] !== 0).sort();
+  if (ka.length !== kb.length) return false;
+  return ka.every((k, i) => k === kb[i] && a[k] === b[k]);
+}
+function formatProbe(probe) {
+  if (!probe) return null;
+  if (!probe.ok) return "\u2715 " + (probe.error || "\u6D4B\u8BD5\u5931\u8D25") + " \xB7 " + probe.latencyMs + " ms";
+  const parts = ["\u2713 \u53EF\u7528", probe.latencyMs + " ms"];
+  if (probe.ttftMs !== void 0) parts.push("\u9996\u5B57 " + probe.ttftMs + " ms");
+  if (probe.tokensPerSec !== void 0) parts.push(probe.tokensPerSec + " tok/s");
+  return parts.join(" \xB7 ");
+}
+function ModelsPanel(props) {
+  const { snapshot, apiFetch: apiFetch2, onUpdate } = props;
+  const [busy, setBusy] = (0, import_react3.useState)();
+  const [err, setErr] = (0, import_react3.useState)();
+  const [notice, setNotice] = (0, import_react3.useState)();
+  const defaultImgIds = snapshot.imageSelectionExplicit ? snapshot.capabilities.imageModelIds : snapshot.models.filter((m) => m.vision).map((m) => m.id);
+  const [visibleIds, setVisibleIds] = (0, import_react3.useState)(snapshot.visibleModelIds);
+  const [imageIds, setImageIds] = (0, import_react3.useState)(defaultImgIds);
+  const [defaultEfforts, setDefaultEfforts] = (0, import_react3.useState)(snapshot.capabilities.defaultEfforts);
+  const [contextOverrides, setContextOverrides] = (0, import_react3.useState)(snapshot.capabilities.contextOverrides);
+  (0, import_react3.useEffect)(() => {
+    setVisibleIds(snapshot.visibleModelIds);
+  }, [snapshot.visibleModelIds.join(",")]);
+  (0, import_react3.useEffect)(() => {
+    setImageIds(
+      snapshot.imageSelectionExplicit ? snapshot.capabilities.imageModelIds : snapshot.models.filter((m) => m.vision).map((m) => m.id)
+    );
+  }, [snapshot.imageSelectionExplicit, snapshot.capabilities.imageModelIds.join(","), snapshot.models.length]);
+  (0, import_react3.useEffect)(() => {
+    setDefaultEfforts(snapshot.capabilities.defaultEfforts);
+  }, [JSON.stringify(snapshot.capabilities.defaultEfforts)]);
+  (0, import_react3.useEffect)(() => {
+    setContextOverrides(snapshot.capabilities.contextOverrides);
+  }, [JSON.stringify(snapshot.capabilities.contextOverrides)]);
+  const dirty = !sameArr(visibleIds, snapshot.visibleModelIds) || !sameArr(imageIds, defaultImgIds) || !sameDict(defaultEfforts, snapshot.capabilities.defaultEfforts) || !sameDict(contextOverrides, snapshot.capabilities.contextOverrides);
+  const runAction = async (tag, fn) => {
+    setBusy(tag);
+    setErr(void 0);
+    setNotice(void 0);
+    try {
+      const msg = await fn();
+      if (msg) setNotice(msg);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(void 0);
+    }
+  };
+  const toggleVisible = (id) => {
+    setVisibleIds((prev) => prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]);
+  };
+  const toggleImage = (id) => {
+    setImageIds((prev) => prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]);
+  };
+  return /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("section", { className: "dsm-codearts-models", "aria-label": "\u6A21\u578B", children: [
+    err ? /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("p", { className: "dsm-codearts-error", role: "alert", children: err }) : null,
+    notice ? /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("p", { className: "dsm-codearts-ok-banner", children: notice }) : null,
+    /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "dsm-codearts-models-head", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "dsm-codearts-models-title-wrap", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("h4", { className: "dsm-codearts-models-title", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("span", { children: [
+            "\u6A21\u578B\u76EE\u5F55 (",
+            snapshot.models.length,
+            ")"
+          ] }),
+          dirty ? /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("span", { className: "dsm-codearts-models-dirty", children: "\u6709\u672A\u4FDD\u5B58\u4FEE\u6539" }) : null
+        ] }),
+        /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("p", { className: "dsm-codearts-sub", children: [
+          "\u4E09\u6E90\u5408\u5E76\uFF08agent \u2192 builtin \u2192 benefit\uFF09\uFF0Cid \u5927\u5C0F\u5199\u654F\u611F \xB7 \u5DF2\u542F\u7528 ",
+          visibleIds.length,
+          " \u4E2A\u6A21\u578B"
+        ] })
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "dsm-codearts-models-head-actions", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(
+          "button",
+          {
+            type: "button",
+            className: "dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm",
+            disabled: !!busy,
+            onClick: () => runAction("refreshModels", async () => {
+              const res = await apiFetch2("/models/refresh", {
+                method: "POST",
+                body: JSON.stringify({})
+              });
+              onUpdate(res.snapshot);
+              return "\u5DF2\u4ECE CodeArts \u5237\u65B0\u6A21\u578B\u76EE\u5F55";
+            }),
+            children: busy === "refreshModels" ? "\u5237\u65B0\u4E2D\u2026" : "\u4ECE CodeArts \u5237\u65B0"
+          }
+        ),
+        /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(
+          "button",
+          {
+            type: "button",
+            className: "dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm",
+            disabled: !!busy || snapshot.models.length === 0,
+            onClick: () => runAction("probeEnabled", async () => {
+              const res = await apiFetch2("/models/probe-batch", {
+                method: "POST",
+                body: JSON.stringify({ mode: "enabled" })
+              });
+              onUpdate(res.snapshot);
+              return "\u5DF2\u5B8C\u6210\u542F\u7528\u6A21\u578B\u8FDE\u901A\u6027\u6D4B\u8BD5";
+            }),
+            children: busy === "probeEnabled" ? "\u6D4B\u8BD5\u4E2D\u2026" : "\u4E00\u952E\u6D4B\u8BD5\u542F\u7528\u6A21\u578B"
+          }
+        ),
+        /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(
+          "button",
+          {
+            type: "button",
+            className: "dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm",
+            disabled: !!busy || snapshot.models.length === 0,
+            onClick: () => runAction("speedEnabled", async () => {
+              const res = await apiFetch2("/models/probe-batch", {
+                method: "POST",
+                body: JSON.stringify({ mode: "speedtest" })
+              });
+              onUpdate(res.snapshot);
+              return "\u5DF2\u5B8C\u6210\u542F\u7528\u6A21\u578B\u6D4B\u901F";
+            }),
+            children: busy === "speedEnabled" ? "\u6D4B\u901F\u4E2D\u2026" : "\u4E00\u952E\u6D4B\u901F\u542F\u7528\u6A21\u578B"
+          }
+        )
+      ] })
+    ] }),
+    snapshot.models.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("p", { className: "dsm-codearts-off-notice", children: snapshot.catalogWarnings.length > 0 ? snapshot.catalogWarnings[0] : "\u8BE5\u8D26\u53F7\u6CA1\u6709\u8FD4\u56DE\u4EFB\u4F55\u53EF\u7528\u6A21\u578B\uFF08\u5BFC\u5165\u5E76\u914D\u7F6E\u51ED\u636E\u540E\u53EF\u4ECE CodeArts \u5237\u65B0\u771F\u5B9E\u6A21\u578B\u76EE\u5F55\uFF09" }) : /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("div", { className: "dsm-codearts-model-list", children: snapshot.models.map((model) => {
+      const enabled = visibleIds.includes(model.id);
+      const imgOn = imageIds.includes(model.id);
+      const probe = snapshot.probes[model.id];
+      const probeText = formatProbe(probe);
+      const budget = contextOverrides[model.id] ?? 0;
+      const effort = defaultEfforts[model.id] ?? "";
+      return /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)(
+        "div",
+        {
+          className: enabled ? "dsm-codearts-model-row" : "dsm-codearts-model-row dsm-codearts-model-row-disabled",
+          children: [
+            /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "dsm-codearts-model-head", children: [
+              /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("label", { className: "dsm-codearts-model-enabled", children: [
+                /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(
+                  "input",
+                  {
+                    type: "checkbox",
+                    checked: enabled,
+                    onChange: () => toggleVisible(model.id)
+                  }
+                ),
+                /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("span", { className: "dsm-codearts-model-copy", children: [
+                  /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("span", { className: "dsm-codearts-model-name", children: [
+                    /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("span", { children: model.name }),
+                    model.name !== model.id ? /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("span", { className: "dsm-codearts-code", children: model.id }) : null
+                  ] }),
+                  model.benefit ? /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("span", { className: "dsm-codearts-badge dsm-codearts-badge-amber", children: "\u798F\u5229 \xB7 maas_type" }) : /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("span", { className: "dsm-codearts-badge dsm-codearts-badge-gray", children: model.source })
+                ] })
+              ] }),
+              /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "dsm-codearts-model-controls", children: [
+                /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("label", { className: "dsm-codearts-inline-check", children: [
+                  /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(
+                    "input",
+                    {
+                      type: "checkbox",
+                      checked: imgOn,
+                      onChange: () => toggleImage(model.id)
+                    }
+                  ),
+                  /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("span", { children: "\u56FE\u7247" })
+                ] }),
+                /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(
+                  "select",
+                  {
+                    className: "dsm-codearts-context-budget",
+                    value: budget,
+                    "aria-label": model.id + " \u4E0A\u4E0B\u6587\u9884\u7B97",
+                    onChange: (e) => {
+                      const val = Number(e.target.value);
+                      setContextOverrides((prev) => {
+                        const next = { ...prev };
+                        if (val > 0) next[model.id] = val;
+                        else delete next[model.id];
+                        return next;
+                      });
+                    },
+                    children: BUDGET_PRESETS.map((p) => /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("option", { value: p.value, children: [
+                      "\u4E0A\u4E0B\u6587: ",
+                      p.label
+                    ] }, p.value))
+                  }
+                ),
+                /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)(
+                  "select",
+                  {
+                    className: "dsm-codearts-effort-select",
+                    value: effort,
+                    "aria-label": model.id + " \u9ED8\u8BA4\u63A8\u7406\u5F3A\u5EA6",
+                    onChange: (e) => {
+                      const val = e.target.value;
+                      setDefaultEfforts((prev) => {
+                        const next = { ...prev };
+                        if (val) next[model.id] = val;
+                        else delete next[model.id];
+                        return next;
+                      });
+                    },
+                    children: [
+                      /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("option", { value: "", children: "\u63A8\u7406: \u9ED8\u8BA4" }),
+                      model.efforts.map((ef) => /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("option", { value: ef, children: [
+                        "\u63A8\u7406: ",
+                        EFFORT_LABELS[ef] || ef
+                      ] }, ef))
+                    ]
+                  }
+                ),
+                /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(
+                  "button",
+                  {
+                    type: "button",
+                    className: "dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm",
+                    disabled: !!busy,
+                    onClick: () => runAction("probe-" + model.id, async () => {
+                      const res = await apiFetch2("/models/probe", {
+                        method: "POST",
+                        body: JSON.stringify({ modelId: model.id, speedtest: false })
+                      });
+                      onUpdate(res.snapshot);
+                    }),
+                    children: "\u6D4B\u8BD5"
+                  }
+                ),
+                /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(
+                  "button",
+                  {
+                    type: "button",
+                    className: "dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm",
+                    disabled: !!busy,
+                    onClick: () => runAction("speed-" + model.id, async () => {
+                      const res = await apiFetch2("/models/probe", {
+                        method: "POST",
+                        body: JSON.stringify({ modelId: model.id, speedtest: true })
+                      });
+                      onUpdate(res.snapshot);
+                    }),
+                    children: "\u6D4B\u901F"
+                  }
+                )
+              ] })
+            ] }),
+            /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("div", { className: "dsm-codearts-model-details", children: /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "dsm-codearts-model-meta", children: [
+              /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("span", { children: [
+                "\u4E0A\u4E0B\u6587 ",
+                fmtK(model.contextWindow)
+              ] }),
+              /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("span", { children: [
+                "\u6700\u5927\u8F93\u51FA ",
+                fmtK(model.maxTokens)
+              ] }),
+              model.description ? /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("span", { children: model.description }) : null
+            ] }) }),
+            probeText ? /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("p", { className: probe?.ok ? "dsm-codearts-probe-line dsm-codearts-probe-ok" : "dsm-codearts-probe-line dsm-codearts-probe-bad", children: probeText }) : null
+          ]
+        },
+        model.id
+      );
+    }) }),
+    dirty ? /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "dsm-codearts-save-bar", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(
+        "button",
+        {
+          type: "button",
+          className: "dsm-codearts-btn dsm-codearts-btn-outline",
+          disabled: !!busy,
+          onClick: () => {
+            setVisibleIds(snapshot.visibleModelIds);
+            setImageIds(defaultImgIds);
+            setDefaultEfforts(snapshot.capabilities.defaultEfforts);
+            setContextOverrides(snapshot.capabilities.contextOverrides);
+          },
+          children: "\u653E\u5F03\u4FEE\u6539"
+        }
+      ),
+      /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(
+        "button",
+        {
+          type: "button",
+          className: "dsm-codearts-btn dsm-codearts-btn-primary",
+          disabled: !!busy,
+          onClick: () => runAction("saveModels", async () => {
+            const res = await apiFetch2("/models/save", {
+              method: "POST",
+              body: JSON.stringify({
+                visibleModelIds: visibleIds,
+                imageModelIds: imageIds,
+                defaultEfforts,
+                contextOverrides
+              })
+            });
+            onUpdate(res.snapshot);
+            return "\u6A21\u578B\u914D\u7F6E\u5DF2\u4FDD\u5B58\u5E76\u901A\u77E5 DSH \u5237\u65B0\u6A21\u578B\u5217\u8868";
+          }),
+          children: busy === "saveModels" ? "\u4FDD\u5B58\u4E2D\u2026" : "\u4FDD\u5B58\u6A21\u578B\u914D\u7F6E"
+        }
+      )
+    ] }) : null
+  ] });
+}
+
+// src/client/PluginIcon.tsx
+var import_jsx_runtime5 = require("react/jsx-runtime");
+function PluginIcon(props) {
+  const { size = 40, className, mono = false, style } = props;
+  return /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)(
+    "svg",
+    {
+      width: size,
+      height: size,
+      viewBox: "0 0 40 40",
+      fill: "none",
+      className,
+      style: {
+        ...className ? { flexShrink: 0 } : { borderRadius: size >= 28 ? 9 : 5, flexShrink: 0 },
+        ...style
+      },
+      "aria-hidden": "true",
+      children: [
+        /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("defs", { children: /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("linearGradient", { id: "codearts-bg", x1: "0", y1: "0", x2: "40", y2: "40", gradientUnits: "userSpaceOnUse", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("stop", { offset: "0%", stopColor: mono ? "#3f3f46" : "#c81e2b" }),
+          /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("stop", { offset: "100%", stopColor: mono ? "#27272a" : "#2563eb" })
+        ] }) }),
+        /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("rect", { width: "40", height: "40", rx: "9", fill: "url(#codearts-bg)" }),
+        /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(
+          "path",
+          {
+            d: "M15.5 14 9.5 20l6 6M24.5 14l6 6-6 6",
+            stroke: "#ffffff",
+            strokeWidth: "3",
+            strokeLinecap: "round",
+            strokeLinejoin: "round"
+          }
+        ),
+        /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(
+          "path",
+          {
+            d: "M21.5 12.5 18.5 27.5",
+            stroke: mono ? "#d4d4d8" : "#fde047",
+            strokeWidth: "2.8",
+            strokeLinecap: "round"
+          }
+        )
+      ]
+    }
+  );
+}
+
+// src/client/styles.ts
+var CODEARTS_CARD_CSS = [
+  ".dsm-codearts-btn{appearance:none;font:inherit;cursor:pointer;border:1px solid transparent;border-radius:8px;padding:5px 14px;font-size:13px;line-height:1.5;display:inline-flex;align-items:center;justify-content:center;gap:6px;white-space:nowrap}",
+  ".dsm-codearts-btn:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:1px}",
+  ".dsm-codearts-btn:disabled{opacity:.45;cursor:default}",
+  ".dsm-codearts-btn-outline{border-color:var(--dsw-alias-border-l2,#3a3d45);color:var(--dsw-alias-label-secondary,#c6c9d0);background:transparent;font-weight:500}",
+  ".dsm-codearts-btn-outline:hover:not(:disabled){color:var(--dsw-alias-label-primary,#e6e6e6);border-color:var(--dsw-alias-label-dimmed,#777);background:rgba(127,127,127,.08)}",
+  ".dsm-codearts-btn-primary{background:var(--dsw-alias-label-primary,#e6e6e6);color:var(--dsw-alias-bg-layer-3,#202126);border-color:transparent;font-weight:600}",
+  ".dsm-codearts-btn-primary:hover:not(:disabled){opacity:.9}",
+  ".dsm-codearts-btn-danger{border-color:rgba(239,68,68,.4);color:var(--dsw-alias-state-error-primary,#ef4444);background:transparent;font-weight:500}",
+  ".dsm-codearts-btn-danger:hover:not(:disabled){background:rgba(239,68,68,.08)}",
+  ".dsm-codearts-btn-sm{padding:3px 10px;font-size:11px;line-height:16px}",
+  ".dsm-codearts-page{box-sizing:border-box;height:100%;display:flex;flex-direction:column;align-items:center;gap:20px;padding:28px clamp(24px,4vw,48px) 48px;overflow:auto;color:var(--dsw-alias-label-primary,#e6e6e6);font-family:inherit}",
+  ".dsm-codearts-page>*{width:100%;max-width:1120px}",
+  ".dsm-codearts-page-head{display:flex;flex-direction:column;gap:6px;background:var(--dsw-alias-bg-layer-1,#17181b);border-radius:12px;padding:10px 12px}",
+  ".dsm-codearts-page-back{appearance:none;font:inherit;cursor:pointer;border:1px solid var(--dsw-alias-border-l2,#36373b);background:var(--dsw-alias-bg-layer-1,#17181b);color:var(--dsw-alias-label-secondary,#c7c7c7);border-radius:8px;padding:5px 12px;display:inline-flex;align-items:center;gap:6px;align-self:flex-start;font-size:13px;line-height:20px}",
+  ".dsm-codearts-page-back:hover{color:var(--dsw-alias-label-primary,#e6e6e6);border-color:var(--dsw-alias-label-dimmed,#777)}",
+  ".dsm-codearts-page-icon{width:40px;height:40px;border-radius:9px;align-self:flex-start;margin-top:8px;flex:none}",
+  ".dsm-codearts-page-title{margin:0;font-size:20px;font-weight:600;line-height:1.4}",
+  ".dsm-codearts-page-desc{margin:0;font-size:13px;line-height:1.5;color:var(--dsw-alias-label-tertiary,#999)}",
+  ".dsm-codearts-settings{height:auto;min-height:0;padding:0;gap:14px;overflow:visible}",
+  ".dsm-codearts-settings>*{max-width:none}",
+  ".dsm-codearts-settings .dsm-codearts-settings-head{display:grid;grid-template-columns:auto minmax(0,1fr);column-gap:10px;row-gap:2px;align-items:center;background:var(--dsw-alias-bg-layer-1,#17181b);border-radius:12px;padding:10px 12px}",
+  ".dsm-codearts-settings .dsm-codearts-page-icon{width:28px;height:28px;border-radius:6px;margin-top:0;grid-row:1}",
+  ".dsm-codearts-settings .dsm-codearts-page-title{font-size:15px;line-height:22px;grid-row:1;min-width:0}",
+  ".dsm-codearts-settings .dsm-codearts-page-desc{grid-column:1/-1;font-size:12px;line-height:18px}",
+  ".dsm-codearts-usage{--dsm-codearts-surface:var(--dsw-alias-bg-layer-1,#17181b);display:flex;flex-direction:column;gap:16px;margin:0;padding:0;background:var(--dsm-codearts-surface);border-radius:12px}",
+  ".dsm-codearts-page:not(.dsm-codearts-settings) .dsm-codearts-page-body .dsm-codearts-usage{--dsm-codearts-surface:var(--dsw-alias-bg-layer-3,#202126);padding:20px;border:1px solid var(--dsw-alias-border-l2,#36373b)}",
+  ".dsm-codearts-status-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px;border:1px solid var(--dsw-alias-border-l2,#3a3d45);border-radius:10px;background:var(--dsw-alias-bg-layer-2,#232529)}",
+  ".dsm-codearts-status-left{display:flex;align-items:center;gap:8px;min-width:0;font-size:13px;font-weight:600;flex-wrap:wrap}",
+  ".dsm-codearts-dot{display:inline-block;width:8px;height:8px;border-radius:50%;flex:none}",
+  ".dsm-codearts-switch{display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-size:12px;color:var(--dsw-alias-label-secondary,#c6c9d0);flex:none}",
+  ".dsm-codearts-switch input{margin:0;cursor:pointer;accent-color:var(--dsw-alias-brand-primary,#5686fe)}",
+  ".dsm-codearts-panels{position:sticky;top:-1px;z-index:2;display:flex;align-items:stretch;gap:2px;margin:0;border-bottom:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.24));background:var(--dsm-codearts-surface)}",
+  ".dsm-codearts-panel-tab{appearance:none;font:inherit;cursor:pointer;border:0;background:transparent;padding:7px 11px;margin-bottom:-1px;border-bottom:2px solid transparent;color:var(--dsw-alias-label-tertiary,#999);font-size:13px;font-weight:600;line-height:20px;white-space:nowrap;transition:color .15s,border-color .15s}",
+  '.dsm-codearts-panel-tab:hover:not([aria-selected="true"]){color:var(--dsw-alias-label-primary,#e6e6e6)}',
+  ".dsm-codearts-panel-tab:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:1px}",
+  '.dsm-codearts-panel-tab[aria-selected="true"]{color:var(--dsw-alias-label-primary,#e6e6e6);border-bottom-color:var(--dsw-alias-brand-primary,#5686fe)}',
+  ".dsm-codearts-panel{margin:0;display:flex;flex-direction:column;gap:16px}",
+  ".dsm-codearts-panel[hidden]{display:none!important}",
+  ".dsm-codearts-panel-stack{display:flex;flex-direction:column;gap:18px}",
+  ".dsm-codearts-off-notice{margin:0;padding:8px 10px;border-radius:8px;background:var(--dsw-alias-bg-layer-3,#2a2c33);border:1px solid var(--dsw-alias-border-l2,#36373b);font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary,#999)}",
+  ".dsm-codearts-error{margin:0;padding:8px 10px;border-radius:8px;background:rgba(239,68,68,.1);border:1px solid rgba(239,68,68,.35);font-size:12px;line-height:18px;color:var(--dsw-alias-state-error-primary,#ef4444)}",
+  ".dsm-codearts-ok-banner{margin:0;padding:8px 10px;border-radius:8px;background:rgba(34,160,107,.1);border:1px solid rgba(34,160,107,.35);font-size:12px;line-height:18px;color:var(--dsw-alias-state-success-primary,#22a06b)}",
+  ".dsm-codearts-section{display:flex;flex-direction:column;gap:10px;padding:0;border:0;background:transparent}",
+  ".dsm-codearts-section+.dsm-codearts-section{border-top:1px solid var(--dsw-alias-border-l2,#36373b);padding-top:14px}",
+  ".dsm-codearts-section-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}",
+  ".dsm-codearts-section-title{margin:0;font-size:14px;font-weight:600;line-height:20px;color:var(--dsw-alias-label-primary,#e6e6e6)}",
+  ".dsm-codearts-credits-hero{display:flex;align-items:baseline;flex-wrap:wrap;gap:10px 12px}",
+  ".dsm-codearts-credits-num{font-size:24px;font-weight:700;font-variant-numeric:tabular-nums;line-height:1.1}",
+  ".dsm-codearts-pool-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px}",
+  ".dsm-codearts-pool-card{padding:10px 12px;border:1px solid var(--dsw-alias-border-l2,#36373b);border-radius:10px;background:var(--dsw-alias-bg-layer-2,#232529);display:flex;flex-direction:column;gap:4px}",
+  ".dsm-codearts-pool-card-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;font-size:12px}",
+  ".dsm-codearts-pool-card-name{font-weight:600;color:var(--dsw-alias-label-primary,#e6e6e6)}",
+  ".dsm-codearts-pool-card-val{font-weight:600;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-primary,#e6e6e6)}",
+  ".dsm-codearts-pool-card-sub{font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary,#999)}",
+  ".dsm-codearts-row{display:flex;align-items:center;flex-wrap:wrap;gap:8px}",
+  ".dsm-codearts-field-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px 12px}",
+  ".dsm-codearts-field{display:flex;flex-direction:column;gap:4px;min-width:0}",
+  ".dsm-codearts-field-label{font-size:12px;color:var(--dsw-alias-label-secondary,#c6c9d0);font-weight:500}",
+  ".dsm-codearts-input{font:inherit;font-size:12px;padding:6px 9px;border-radius:7px;border:1px solid var(--dsw-alias-border-l2,#3a3d45);background:var(--dsw-alias-bg-layer-3,#2a2c33);color:var(--dsw-alias-label-primary,#e6e6e6);min-width:140px;width:100%;box-sizing:border-box}",
+  ".dsm-codearts-textarea{font:inherit;font-size:12px;padding:7px 9px;border-radius:7px;border:1px solid var(--dsw-alias-border-l2,#3a3d45);background:var(--dsw-alias-bg-layer-3,#2a2c33);color:var(--dsw-alias-label-primary,#e6e6e6);width:100%;min-height:66px;resize:vertical;box-sizing:border-box;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}",
+  ".dsm-codearts-select{font:inherit;font-size:12px;padding:6px 9px;border-radius:7px;border:1px solid var(--dsw-alias-border-l2,#3a3d45);background:var(--dsw-alias-bg-layer-3,#2a2c33);color:var(--dsw-alias-label-primary,#e6e6e6)}",
+  ".dsm-codearts-sub{margin:0;color:var(--dsw-alias-label-tertiary,#999);font-size:12px;line-height:18px}",
+  ".dsm-codearts-code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;color:var(--dsw-alias-label-tertiary,#999)}",
+  ".dsm-codearts-badge{flex:none;display:inline-flex;align-items:center;padding:0 7px;border-radius:999px;font-size:10px;line-height:16px;font-weight:600;white-space:nowrap;color:var(--dsm-codearts-promo,var(--dsw-alias-brand-primary,#5686fe));background:rgba(255,255,255,.08);background:color-mix(in srgb,var(--dsm-codearts-promo,var(--dsw-alias-brand-primary,#5686fe)) 16%,transparent);border:1px solid color-mix(in srgb,var(--dsm-codearts-promo,var(--dsw-alias-brand-primary,#5686fe)) 40%,transparent)}",
+  ".dsm-codearts-badge-green{--dsm-codearts-promo:var(--dsw-alias-state-success-primary,#22a06b)}",
+  ".dsm-codearts-badge-blue{--dsm-codearts-promo:var(--dsw-alias-brand-primary,#5686fe)}",
+  ".dsm-codearts-badge-amber{--dsm-codearts-promo:var(--dsw-alias-state-warn-primary,#f59e0b)}",
+  ".dsm-codearts-badge-red{--dsm-codearts-promo:var(--dsw-alias-state-error-primary,#ef4444)}",
+  ".dsm-codearts-badge-gray{--dsm-codearts-promo:var(--dsw-alias-label-tertiary,#888)}",
+  ".dsm-codearts-candidate{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 10px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2,#36373b);background:var(--dsw-alias-bg-layer-2,#232529)}",
+  ".dsm-codearts-candidate-meta{display:flex;flex-direction:column;gap:2px;min-width:0}",
+  ".dsm-codearts-candidate-title{display:flex;align-items:center;flex-wrap:wrap;gap:6px;font-size:13px;font-weight:500}",
+  ".dsm-codearts-models{display:flex;flex-direction:column;gap:10px}",
+  ".dsm-codearts-models-head{display:flex;align-items:flex-start;justify-content:space-between;gap:8px 12px;flex-wrap:wrap}",
+  ".dsm-codearts-models-title-wrap{min-width:0}",
+  ".dsm-codearts-models-title{margin:0;color:var(--dsw-alias-label-primary,#e6e6e6);font-size:14px;font-weight:600;line-height:20px;display:flex;align-items:center;gap:8px}",
+  ".dsm-codearts-models-dirty{padding:1px 6px;border-radius:6px;background:var(--dsw-alias-state-warn-primary,#f59e0b);color:#1b1d22;font-size:11px;font-weight:600;line-height:16px}",
+  ".dsm-codearts-models-head-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end}",
+  ".dsm-codearts-model-list{display:flex;flex-direction:column;border:1px solid var(--dsw-alias-border-l2,#36373b);border-radius:10px;overflow:hidden}",
+  ".dsm-codearts-model-row{display:grid;grid-template-columns:minmax(0,1fr);gap:7px;padding:10px 12px;background:var(--dsw-alias-bg-layer-2,#232529);transition:opacity .16s}",
+  ".dsm-codearts-model-row+.dsm-codearts-model-row{border-top:1px solid var(--dsw-alias-border-l2,#36373b)}",
+  ".dsm-codearts-model-row-disabled{opacity:.55}",
+  ".dsm-codearts-model-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;row-gap:8px;min-width:0}",
+  ".dsm-codearts-model-enabled{display:flex;align-items:center;gap:8px;min-width:0;cursor:pointer;flex:1}",
+  ".dsm-codearts-model-enabled input{margin:0;accent-color:var(--dsw-alias-brand-primary,#5686fe);flex:none}",
+  ".dsm-codearts-model-copy{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 8px;min-width:0}",
+  ".dsm-codearts-model-name{display:inline-flex;align-items:baseline;gap:7px;color:var(--dsw-alias-label-primary,#e6e6e6);font-size:13px;font-weight:500;line-height:19px}",
+  ".dsm-codearts-model-rate{color:var(--dsw-alias-label-tertiary,#999);font-size:11px;font-weight:400;line-height:16px;font-variant-numeric:tabular-nums}",
+  ".dsm-codearts-model-controls{display:flex;align-items:center;flex-wrap:wrap;gap:10px;row-gap:8px;flex:none}",
+  ".dsm-codearts-inline-check{display:inline-flex;align-items:center;gap:5px;cursor:pointer;color:var(--dsw-alias-label-secondary,#c6c9d0);font-size:11px;line-height:16px;white-space:nowrap}",
+  ".dsm-codearts-inline-check input{margin:0;accent-color:var(--dsw-alias-brand-primary,#5686fe)}",
+  ".dsm-codearts-context-budget{margin:0;min-inline-size:58px;padding:2px 4px;border:1px solid var(--dsw-alias-border-l2,#3a3d45);border-radius:6px;background:var(--dsw-alias-bg-layer-3,#2a2c33);color:var(--dsw-alias-label-secondary,#c6c9d0);font-family:inherit;font-size:11px;line-height:16px;cursor:pointer}",
+  ".dsm-codearts-model-details{display:flex;align-items:center;justify-content:space-between;gap:12px;min-width:0;padding-inline-start:22px}",
+  ".dsm-codearts-model-meta{display:flex;align-items:center;gap:7px 12px;flex-wrap:wrap;color:var(--dsw-alias-label-tertiary,#999);font-size:11px;line-height:16px}",
+  ".dsm-codearts-effort-select{font:inherit;font-size:11px;line-height:15px;color:var(--dsw-alias-label-secondary,#c6c9d0);background:rgba(174,179,187,.11);border:1px solid transparent;border-radius:999px;padding:1px 6px;cursor:pointer}",
+  ".dsm-codearts-probe-line{margin:0;padding-inline-start:22px;font-size:11px;line-height:16px;font-variant-numeric:tabular-nums;word-break:break-word}",
+  ".dsm-codearts-probe-ok{color:var(--dsw-alias-state-success-primary,#22a06b)}",
+  ".dsm-codearts-probe-bad{color:var(--dsw-alias-state-error-primary,#ef4444)}",
+  ".dsm-codearts-save-bar{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding-top:12px;border-top:1px solid var(--dsw-alias-border-l2,#36373b)}",
+  ".dsm-codearts-prefs{display:flex;flex-direction:column;gap:12px;padding:0}",
+  ".dsm-codearts-pref{display:flex;align-items:flex-start;gap:10px;cursor:pointer;font-size:13px;line-height:18px;color:var(--dsw-alias-label-secondary,#c6c9d0)}",
+  ".dsm-codearts-pref input{margin:3px 0 0;flex:none;accent-color:var(--dsw-alias-brand-primary,#5686fe)}",
+  ".dsm-codearts-pref-copy{display:flex;flex-direction:column;gap:3px;min-width:0}",
+  ".dsm-codearts-pref-label{font-weight:500;color:var(--dsw-alias-label-primary,#e6e6e6)}",
+  ".dsm-codearts-pref-hint{margin:0;font-size:12px;line-height:17px;color:var(--dsw-alias-label-tertiary,#999)}",
+  ".dsm-codearts-pref-group{display:flex;flex-direction:column;gap:10px;border-top:1px solid var(--dsw-alias-border-l2,#36373b);padding-top:14px}",
+  ".dsm-codearts-panel-stack>.dsm-codearts-pref-group:first-child{border-top:0;padding-top:0}",
+  ".dsm-codearts-diag-grid{display:flex;flex-direction:column;border:1px solid var(--dsw-alias-border-l2,#36373b);border-radius:10px;overflow:hidden}",
+  ".dsm-codearts-diag-row{display:flex;align-items:baseline;justify-content:space-between;gap:16px;padding:8px 12px;font-size:12px}",
+  ".dsm-codearts-diag-row+.dsm-codearts-diag-row{border-top:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.24))}",
+  ".dsm-codearts-diag-label{flex:none;color:var(--dsw-alias-label-tertiary,#999);font-size:12px;line-height:18px}",
+  ".dsm-codearts-diag-mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;word-break:break-all;text-align:right}",
+  ".dsm-codearts-log-list{max-height:180px;overflow:auto;display:flex;flex-direction:column;gap:4px;padding:8px 10px;border:1px solid var(--dsw-alias-border-l2,#36373b);border-radius:8px;font-size:11px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--dsw-alias-label-tertiary,#9ca3af)}",
+  ".dsm-codearts-composer-credits{display:inline-flex;align-items:center;min-width:0}",
+  ".dsm-codearts-composer-trigger{appearance:none;display:inline-flex;align-items:center;padding:2px 6px;border:0;border-radius:6px;background:transparent;font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary,#999);white-space:nowrap;cursor:pointer;font-variant-numeric:tabular-nums}",
+  ".dsm-codearts-composer-trigger:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.14))}",
+  ".dsm-codearts-composer-panel{position:fixed;z-index:1100;box-sizing:border-box;width:min(276px,calc(100vw - 24px));padding:12px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.28));border-radius:var(--dsw-radius-lg,14px);background:var(--dsw-specific-menu,Canvas);box-shadow:var(--dsw-elevation-prominent,0 8px 32px rgba(0,0,0,.22));backdrop-filter:var(--dsw-menu-backdrop-filter,none);font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary,#444)}",
+  ".dsm-codearts-composer-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}",
+  ".dsm-codearts-composer-title{font-size:13px;font-weight:600;color:var(--dsw-alias-label-primary,CanvasText)}",
+  ".dsm-codearts-composer-table{width:100%;border-collapse:collapse;font-size:12px}",
+  ".dsm-codearts-composer-table th,.dsm-codearts-composer-table td{padding:4px 2px;text-align:left}",
+  ".dsm-codearts-composer-num{text-align:right!important;font-variant-numeric:tabular-nums}",
+  ".dsm-codearts-composer-switch{appearance:none;border:0;background:transparent;padding:2px 0;margin:0;font:inherit;color:inherit;display:inline-flex;align-items:center;gap:6px;cursor:pointer;text-align:left}",
+  ".dsm-codearts-composer-switch:hover:not(:disabled){color:var(--dsw-alias-brand-primary,#5686fe)}",
+  ".dsm-codearts-model-tag{display:inline-flex;align-items:center;padding:0 6px;border-radius:999px;font-size:10px;line-height:16px;background:rgba(217,45,32,.12);color:#e11d48;margin-left:6px}"
+].join("\n");
+
+// src/client/CodeArtsCard.tsx
+var import_jsx_runtime6 = require("react/jsx-runtime");
+function resolveRequestUrl(logical) {
+  const base = typeof document !== "undefined" ? document.baseURI : void 0;
+  if (!base) return logical;
+  try {
+    const u = new URL(logical.replace(/^\//, ""), base);
+    return u.pathname + u.search;
+  } catch {
+    return logical;
+  }
+}
+async function apiFetch(subPath, init) {
+  const res = await fetch(resolveRequestUrl(ROUTE_PREFIX + subPath), {
+    credentials: "same-origin",
+    ...init,
+    headers: {
+      accept: "application/json",
+      ...init?.body ? { "content-type": "application/json" } : {},
+      ...init?.headers ?? {}
+    }
+  });
+  const text = await res.text();
+  let data;
+  try {
+    data = text ? JSON.parse(text) : {};
+  } catch {
+    throw new Error("Invalid response (" + res.status + ")");
+  }
+  const errMsg = typeof data?.error === "string" ? data.error : data?.error?.message;
+  if (!res.ok || errMsg) throw new Error(errMsg || "Request failed (" + res.status + ")");
+  return data;
+}
+function dotColor(status, enabled = true) {
+  if (!enabled) return "var(--dsw-alias-label-dimmed, #71717a)";
+  if (status === "signed-in") return "var(--dsw-alias-state-success-primary, #22a06b)";
+  if (status === "error") return "var(--dsw-alias-state-error-primary, #d92d20)";
+  return "var(--dsw-alias-label-dimmed, #71717a)";
+}
+function CodeArtsCard(props) {
+  const [panel, setPanel] = (0, import_react4.useState)("account");
+  const [snapshot, setSnapshot] = (0, import_react4.useState)();
+  const [loadErr, setLoadErr] = (0, import_react4.useState)();
+  const [toggling, setToggling] = (0, import_react4.useState)(false);
+  const mounted = (0, import_react4.useRef)(true);
+  (0, import_react4.useEffect)(() => {
+    mounted.current = true;
+    if (typeof document !== "undefined") {
+      const cssId = "dsh-connect-codearts/client.css";
+      let tag = document.querySelector('style[data-plugin-css="' + cssId + '"]');
+      if (!tag) {
+        tag = document.createElement("style");
+        tag.dataset.plugin = "dsh-connect-codearts";
+        tag.dataset.pluginCss = cssId;
+        document.head.appendChild(tag);
+      }
+      tag.textContent = CODEARTS_CARD_CSS;
+    }
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const syncSnapshot = (0, import_react4.useCallback)((snap) => {
+    if (!mounted.current) return;
+    setSnapshot(snap);
+    props.onSidebarPanelChanged?.(snap.capabilities.sidebarPanelEnabled);
+    props.onIconStyleChanged?.(snap.capabilities.iconStyle === "mono");
+  }, [props.onSidebarPanelChanged, props.onIconStyleChanged]);
+  const loadSnapshot = (0, import_react4.useCallback)(async () => {
+    try {
+      const data = await apiFetch("/snapshot?detail=1");
+      if (!mounted.current) return;
+      setLoadErr(void 0);
+      syncSnapshot(data);
+    } catch (e) {
+      if (mounted.current) setLoadErr(e instanceof Error ? e.message : String(e));
+    }
+  }, [syncSnapshot]);
+  (0, import_react4.useEffect)(() => {
+    void loadSnapshot();
+  }, [loadSnapshot]);
+  const enabled = snapshot?.enabled !== false;
+  const activeAccount = snapshot?.accounts.find((a) => a.current) ?? snapshot?.accounts[0];
+  const iconMono = snapshot?.capabilities.iconStyle === "mono";
+  const onToggleEnabled = async (next) => {
+    setToggling(true);
+    setLoadErr(void 0);
+    try {
+      const snap = await apiFetch("/toggle", {
+        method: "POST",
+        body: JSON.stringify({ enabled: next })
+      });
+      syncSnapshot(snap);
+    } catch (e) {
+      if (mounted.current) setLoadErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      if (mounted.current) setToggling(false);
+    }
+  };
+  const innerBody = /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "dsm-codearts-usage", children: [
+    loadErr ? /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("p", { className: "dsm-codearts-error", role: "alert", children: loadErr }) : null,
+    snapshot ? /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "dsm-codearts-status-bar", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "dsm-codearts-status-left", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("span", { className: "dsm-codearts-dot", style: { background: dotColor(snapshot.status, enabled) } }),
+        /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("span", { children: [
+          "CodeArts \xB7 \u534E\u4E3A\u4E91",
+          activeAccount ? " \xB7 " + activeAccount.label : " \xB7 \u5C1A\u672A\u914D\u7F6E\u8D26\u53F7"
+        ] }),
+        snapshot.credits && snapshot.credits.available > 0 ? /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("span", { className: "dsm-codearts-badge dsm-codearts-badge-gray", children: [
+          snapshot.credits.available.toLocaleString(),
+          " \u79EF\u5206"
+        ] }) : /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("span", { className: "dsm-codearts-badge dsm-codearts-badge-gray", children: [
+          "v",
+          snapshot.version,
+          " \xB7 ",
+          snapshot.models.length,
+          " \u6A21\u578B"
+        ] })
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("label", { className: "dsm-codearts-switch", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(
+          "input",
+          {
+            type: "checkbox",
+            checked: enabled,
+            disabled: toggling,
+            onChange: (e) => {
+              void onToggleEnabled(e.target.checked);
+            }
+          }
+        ),
+        /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("span", { children: enabled ? "\u5DF2\u542F\u7528" : "\u5DF2\u505C\u7528" })
+      ] })
+    ] }) : null,
+    snapshot && !enabled ? /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("p", { className: "dsm-codearts-off-notice", children: "CodeArts \u4F9B\u5E94\u5546\u5DF2\u505C\u7528\uFF0C\u5F00\u542F\u4E0A\u65B9\u5F00\u5173\u540E\u53EF\u5728 DSH \u6A21\u578B\u9009\u62E9\u5668\u4E2D\u4F7F\u7528 CodeArts \u6A21\u578B\u3002" }) : null,
+    snapshot ? /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)(import_jsx_runtime6.Fragment, { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "dsm-codearts-panels", role: "tablist", "aria-label": "CodeArts \u7BA1\u7406\u5206\u9875", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(
+          "button",
+          {
+            type: "button",
+            role: "tab",
+            id: "dsm-codearts-tab-account",
+            "aria-selected": panel === "account",
+            "aria-controls": "dsm-codearts-panel-account",
+            className: "dsm-codearts-panel-tab",
+            onClick: () => setPanel("account"),
+            children: "\u8D26\u53F7\u4E0E\u79EF\u5206"
+          }
+        ),
+        /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)(
+          "button",
+          {
+            type: "button",
+            role: "tab",
+            id: "dsm-codearts-tab-models",
+            "aria-selected": panel === "models",
+            "aria-controls": "dsm-codearts-panel-models",
+            className: "dsm-codearts-panel-tab",
+            onClick: () => setPanel("models"),
+            children: [
+              "\u6A21\u578B (",
+              snapshot.models.length,
+              ")"
+            ]
+          }
+        ),
+        /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(
+          "button",
+          {
+            type: "button",
+            role: "tab",
+            id: "dsm-codearts-tab-capabilities",
+            "aria-selected": panel === "capabilities",
+            "aria-controls": "dsm-codearts-panel-capabilities",
+            className: "dsm-codearts-panel-tab",
+            onClick: () => setPanel("capabilities"),
+            children: "\u754C\u9762\u4E0E\u80FD\u529B"
+          }
+        ),
+        /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(
+          "button",
+          {
+            type: "button",
+            role: "tab",
+            id: "dsm-codearts-tab-diag",
+            "aria-selected": panel === "diag",
+            "aria-controls": "dsm-codearts-panel-diag",
+            className: "dsm-codearts-panel-tab",
+            onClick: () => setPanel("diag"),
+            children: "\u8BCA\u65AD"
+          }
+        )
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(
+        "div",
+        {
+          className: "dsm-codearts-panel",
+          role: "tabpanel",
+          id: "dsm-codearts-panel-account",
+          "aria-labelledby": "dsm-codearts-tab-account",
+          hidden: panel !== "account",
+          children: /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(AccountPanel, { snapshot, apiFetch, onUpdate: syncSnapshot })
+        }
+      ),
+      /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(
+        "div",
+        {
+          className: "dsm-codearts-panel",
+          role: "tabpanel",
+          id: "dsm-codearts-panel-models",
+          "aria-labelledby": "dsm-codearts-tab-models",
+          hidden: panel !== "models",
+          children: /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(ModelsPanel, { snapshot, apiFetch, onUpdate: syncSnapshot })
+        }
+      ),
+      /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(
+        "div",
+        {
+          className: "dsm-codearts-panel",
+          role: "tabpanel",
+          id: "dsm-codearts-panel-capabilities",
+          "aria-labelledby": "dsm-codearts-tab-capabilities",
+          hidden: panel !== "capabilities",
+          children: /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(
+            CapabilitiesPanel,
+            {
+              snapshot,
+              apiFetch,
+              onUpdate: syncSnapshot,
+              onSidebarPanelChanged: props.onSidebarPanelChanged
+            }
+          )
+        }
+      ),
+      /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(
+        "div",
+        {
+          className: "dsm-codearts-panel",
+          role: "tabpanel",
+          id: "dsm-codearts-panel-diag",
+          "aria-labelledby": "dsm-codearts-tab-diag",
+          hidden: panel !== "diag",
+          children: /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(DiagPanel, { snapshot })
+        }
+      )
+    ] }) : /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("p", { className: "dsm-codearts-sub", children: "\u6B63\u5728\u52A0\u8F7D CodeArts \u72B6\u6001\u2026" })
+  ] });
+  const pageHead = /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: props.surface === "settings" ? "dsm-codearts-page-head dsm-codearts-settings-head" : "dsm-codearts-page-head", children: [
+    props.surface === "main" && props.backToConversation !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("button", { type: "button", className: "dsm-codearts-page-back", onClick: props.backToConversation, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("svg", { width: "14", height: "14", viewBox: "0 0 16 16", fill: "none", "aria-hidden": "true", children: /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("path", { d: "M10 3.5 5.5 8l4.5 4.5", stroke: "currentColor", strokeWidth: "1.6", strokeLinecap: "round", strokeLinejoin: "round" }) }),
+      /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("span", { children: "\u8FD4\u56DE\u4F1A\u8BDD" })
+    ] }) : null,
+    /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(PluginIcon, { className: "dsm-codearts-page-icon", mono: iconMono }),
+    /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("span", { className: "dsm-codearts-page-title", children: "\u63A5\u5165\u4F7F\u7528 CodeArts \u79EF\u5206\u4E0E\u6A21\u578B\uFF08dsh-connect-codearts\uFF09" }),
+    /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("span", { className: "dsm-codearts-page-desc", children: "\u5728 DSH \u4E2D\u4F7F\u7528\u534E\u4E3A\u4E91 CodeArts \u6A21\u578B\uFF1A\u652F\u6301\u672C\u673A\u5BA2\u6237\u7AEF\u51ED\u636E\u4E00\u952E\u5BFC\u5165\u4E0E AK/SK \u624B\u52A8\u914D\u7F6E\u3001\u591A\u8D26\u53F7\u5207\u6362\u4E0E\u5BBF\u4E3B\u7EED\u671F\u59D4\u6258\u3001\u4E09\u6E90\u6A21\u578B\u76EE\u5F55\u540C\u6B65\u4E0E\u9010\u6A21\u578B\u6D4B\u8BD5/\u63A8\u7406\u5F3A\u5EA6/\u4E0A\u4E0B\u6587\u9884\u7B97\u3001\u6BCF\u65E5\u798F\u5229\u9886\u53D6\u4E0E 7 \u5929\u5230\u671F\u79EF\u5206\u5012\u8BA1\u65F6\uFF0C\u4EE5\u53CA\u8F93\u5165\u6846\u80F6\u56CA\u79EF\u5206\u8BFB\u6570\u3002" })
+  ] });
+  return /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: props.surface === "settings" ? "dsm-codearts-page dsm-codearts-settings" : "dsm-codearts-page", children: [
+    pageHead,
+    /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("div", { className: "dsm-codearts-page-body", children: innerBody })
+  ] });
+}
+
+// src/client/ComposerCredits.tsx
+var import_react5 = require("react");
+var import_react_dom = require("react-dom");
+var import_jsx_runtime7 = require("react/jsx-runtime");
+function unwrapVolatile(value) {
+  if (value !== null && typeof value === "object") {
+    if (typeof value.get === "function") return unwrapVolatile(value.get());
+    if (Array.isArray(value)) return value.map(unwrapVolatile);
+    const out = {};
+    for (const k of Object.keys(value)) out[k] = unwrapVolatile(value[k]);
+    return out;
+  }
+  return value;
+}
+function selectedProviderOf(projection) {
+  const view = projection;
+  const sel = view?.next ?? view?.lastUsed;
+  return typeof sel?.provider === "string" && sel.provider ? sel.provider : void 0;
+}
+function resolveRequestUrl2(logical) {
+  const base = typeof document !== "undefined" ? document.baseURI : void 0;
+  if (!base) return logical;
+  try {
+    const u = new URL(logical.replace(/^\//, ""), base);
+    return u.pathname + u.search;
+  } catch {
+    return logical;
+  }
+}
+function ComposerCreditsGate(props) {
+  const { position, useProjection, settingsScope, onOpenSettings } = props;
+  const [, setRev] = (0, import_react5.useState)(0);
+  (0, import_react5.useEffect)(() => settingsScope?.subscribe?.(() => setRev((v) => v + 1)), [settingsScope]);
+  const projection = useProjection ? useProjection("modelSelection") : void 0;
+  const provider = selectedProviderOf(projection);
+  if (provider !== PROVIDER) return null;
+  const settings = settingsScope ? unwrapVolatile(settingsScope.getSnapshot()) : void 0;
+  if (settings && settings.showComposerCredits === false) return null;
+  const wanted = settings?.composerDockPosition === "dock" ? "dock" : "composer";
+  if (wanted !== position) return null;
+  return /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(ComposerCredits, { position, onOpenSettings });
+}
+function ComposerCredits(props) {
+  const { position, onOpenSettings } = props;
+  const [snap, setSnap] = (0, import_react5.useState)();
+  const [open, setOpen] = (0, import_react5.useState)(false);
+  const [busy, setBusy] = (0, import_react5.useState)(false);
+  const rootRef = (0, import_react5.useRef)(null);
+  const panelRef = (0, import_react5.useRef)(null);
+  const [pos, setPos] = (0, import_react5.useState)(null);
+  (0, import_react5.useEffect)(() => {
+    if (typeof document !== "undefined") {
+      const cssId = "dsh-connect-codearts/client.css";
+      let tag = document.querySelector('style[data-plugin-css="' + cssId + '"]');
+      if (!tag) {
+        tag = document.createElement("style");
+        tag.dataset.plugin = "dsh-connect-codearts";
+        tag.dataset.pluginCss = cssId;
+        document.head.appendChild(tag);
+      }
+      tag.textContent = CODEARTS_CARD_CSS;
+    }
+  }, []);
+  const load = (0, import_react5.useCallback)(async (force = false) => {
+    try {
+      const res = await fetch(resolveRequestUrl2(ROUTE_PREFIX + "/snapshot" + (force ? "?refresh=1" : "")), {
+        credentials: "same-origin",
+        headers: { accept: "application/json" }
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      setSnap(data);
+    } catch {
+    }
+  }, []);
+  (0, import_react5.useEffect)(() => {
+    void load(false);
+    const ms = Math.max(30, snap?.capabilities?.pollIntervalSec ?? 300) * 1e3;
+    const timer = window.setInterval(() => {
+      void load(false);
+    }, ms);
+    return () => window.clearInterval(timer);
+  }, [load, snap?.capabilities?.pollIntervalSec]);
+  (0, import_react5.useEffect)(() => {
+    if (!open) return;
+    void load(true);
+    const onDown = (e) => {
+      if (e.target instanceof Node && !rootRef.current?.contains(e.target) && !panelRef.current?.contains(e.target)) {
+        setOpen(false);
+      }
+    };
+    const onKey = (e) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("pointerdown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open, load]);
+  (0, import_react5.useLayoutEffect)(() => {
+    if (!open) {
+      setPos(null);
+      return;
+    }
+    const place = () => {
+      const r = rootRef.current?.getBoundingClientRect();
+      const p = panelRef.current;
+      if (!r) return;
+      const w = p?.offsetWidth ?? 264;
+      const h = p?.offsetHeight ?? 150;
+      const left = Math.min(Math.max(r.left, 12), window.innerWidth - w - 12);
+      const top = Math.min(Math.max(r.top - 8 - h, 48), window.innerHeight - h - 12);
+      setPos({ left, top });
+    };
+    place();
+    window.addEventListener("resize", place);
+    return () => window.removeEventListener("resize", place);
+  }, [open, snap]);
+  if (snap?.capabilities.showComposerCredits === false) return null;
+  if (snap && snap.capabilities.composerDockPosition !== position) return null;
+  const total = snap?.credits?.available;
+  const valueText = typeof total === "number" && total > 0 ? total.toLocaleString() : "\u2014";
+  const switchTo = async (id) => {
+    setBusy(true);
+    try {
+      await fetch(resolveRequestUrl2(ROUTE_PREFIX + "/accounts/select"), {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { accept: "application/json", "content-type": "application/json" },
+        body: JSON.stringify({ id })
+      });
+      await load(true);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)("span", { ref: rootRef, className: "dsm-codearts-composer-credits", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)(
+      "button",
+      {
+        type: "button",
+        className: "dsm-codearts-composer-trigger",
+        "aria-haspopup": "dialog",
+        "aria-expanded": open,
+        onClick: () => setOpen(!open),
+        children: [
+          "CodeArts \xB7 ",
+          valueText
+        ]
+      }
+    ),
+    open && (0, import_react_dom.createPortal)(
+      /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)(
+        "div",
+        {
+          ref: panelRef,
+          className: "dsm-codearts-composer-panel",
+          style: pos ?? { visibility: "hidden", left: 0, top: 0 },
+          role: "dialog",
+          "aria-label": "CodeArts \u79EF\u5206",
+          children: [
+            /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)("div", { className: "dsm-codearts-composer-head", children: [
+              /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("span", { className: "dsm-codearts-composer-title", children: "CodeArts \u79EF\u5206" }),
+              /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)("div", { className: "dsm-codearts-row", children: [
+                /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(
+                  "button",
+                  {
+                    type: "button",
+                    className: "dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm",
+                    disabled: busy,
+                    onClick: () => {
+                      setBusy(true);
+                      void load(true).finally(() => setBusy(false));
+                    },
+                    children: busy ? "\u5237\u65B0\u4E2D" : "\u5237\u65B0"
+                  }
+                ),
+                onOpenSettings ? /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(
+                  "button",
+                  {
+                    type: "button",
+                    className: "dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm",
+                    onClick: () => {
+                      onOpenSettings();
+                      setOpen(false);
+                    },
+                    children: "\u8BBE\u7F6E"
+                  }
+                ) : null
+              ] })
+            ] }),
+            snap?.accounts.length ? /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)("table", { className: "dsm-codearts-composer-table", children: [
+              /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("thead", { children: /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)("tr", { children: [
+                /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("th", { children: "\u8D26\u53F7" }),
+                /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("th", { className: "dsm-codearts-composer-num", children: "\u79EF\u5206" })
+              ] }) }),
+              /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("tbody", { children: snap.accounts.map((acc) => /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)("tr", { children: [
+                /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("td", { children: /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)(
+                  "button",
+                  {
+                    type: "button",
+                    className: "dsm-codearts-composer-switch",
+                    disabled: busy || acc.current,
+                    onClick: () => {
+                      void switchTo(acc.id);
+                    },
+                    children: [
+                      /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(
+                        "span",
+                        {
+                          className: "dsm-codearts-dot",
+                          style: { background: acc.current ? "#22a06b" : "#71717a" }
+                        }
+                      ),
+                      /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)("span", { children: [
+                        acc.label,
+                        " (",
+                        acc.accessKeyTail,
+                        ")",
+                        acc.current ? " \xB7 \u5F53\u524D" : ""
+                      ] })
+                    ]
+                  }
+                ) }),
+                /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("td", { className: "dsm-codearts-composer-num", children: acc.credits ? acc.credits.available.toLocaleString() : "\u2014" })
+              ] }, acc.id)) })
+            ] }) : /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("p", { className: "dsm-codearts-sub", children: "\u5C1A\u672A\u6DFB\u52A0 CodeArts \u8D26\u53F7" })
+          ]
+        }
+      ),
+      document.body
+    )
+  ] });
+}
+
 // locale/settings.codearts.json
 var settings_codearts_default = {
   zh: {
-    "nav.panel": "CodeArts \u8FDE\u63A5",
-    title: "CodeArts \u8FDE\u63A5\u8BBE\u7F6E",
+    "nav.panel": "CodeArts",
+    "nav.back": "\u8FD4\u56DE\u4F1A\u8BDD",
+    title: "\u63A5\u5165\u4F7F\u7528 CodeArts \u79EF\u5206\u4E0E\u6A21\u578B\uFF08dsh-connect-codearts\uFF09",
     "status.title": "\u8FDE\u63A5\u72B6\u6001",
     "status.ready": "\u5DF2\u914D\u7F6E\uFF0C\u53EF\u8FDE\u63A5 CodeArts \u7F51\u5173",
-    "status.needsCredential": "\u5C1A\u672A\u4FDD\u5B58\u51ED\u636E\uFF0C\u8BF7\u5148\u586B\u5199 AK/SK",
-    "accounts.title": "\u8D26\u53F7\u51ED\u636E",
-    "accounts.accessKeyId": "Access Key ID",
-    "accounts.secretAccessKey": "Secret Access Key",
-    "accounts.securityToken": "Security Token\uFF08\u53EF\u9009\uFF09",
-    "accounts.domainId": "Domain ID\uFF08\u53EF\u9009\uFF09",
-    "accounts.userId": "User ID\uFF08\u53EF\u9009\uFF09",
-    "accounts.userName": "\u663E\u793A\u540D\u79F0\uFF08\u53EF\u9009\uFF09",
+    "status.needsCredential": "\u5C1A\u672A\u914D\u7F6E\u8D26\u53F7",
+    "accounts.title": "\u8D26\u53F7\u4E0E\u79EF\u5206",
     "accounts.save": "\u4FDD\u5B58\u8D26\u53F7",
-    "accounts.saved": "\u8D26\u53F7\u5DF2\u4FDD\u5B58\u5230\u672C\u673A\u51ED\u636E\u5E93",
+    "accounts.saved": "\u8D26\u53F7\u51ED\u636E\u5DF2\u4FDD\u5B58",
     "catalog.title": "\u6A21\u578B\u76EE\u5F55",
-    "catalog.refresh": "\u5237\u65B0\u6A21\u578B",
-    "catalog.source": "\u6765\u81EA CodeArts /snap-manager/v1/systemInfo/plugin \u4E0E\u9759\u6001\u5185\u7F6E\u76EE\u5F55\u5408\u5E76",
-    "welfare.title": "\u798F\u5229\u4E0E\u79EF\u5206",
+    "catalog.refresh": "\u4ECE CodeArts \u5237\u65B0",
+    "welfare.title": "\u6BCF\u65E5\u798F\u5229\u4E0E\u6D3B\u52A8\u9886\u53D6",
     "welfare.claim": "\u9886\u53D6\u4ECA\u65E5\u798F\u5229",
-    "welfare.claimed": "\u5DF2\u63D0\u4EA4\u9886\u53D6\u8BF7\u6C42",
-    "diagnosis.title": "\u8BCA\u65AD",
-    "diagnosis.hint": "\u6B64\u9875\u53EA\u663E\u793A\u8131\u654F\u4FE1\u606F\uFF1B\u4EE4\u724C\u4E0D\u4F1A\u5199\u5165\u6587\u4EF6\u6216\u53D1\u9001\u5230\u975E CodeArts \u7AEF\u70B9\u3002"
+    "diagnosis.title": "\u8BCA\u65AD"
   },
   en: {
-    "nav.panel": "CodeArts Connection",
-    title: "CodeArts Connection Settings",
+    "nav.panel": "CodeArts",
+    "nav.back": "Back to conversation",
+    title: "CodeArts Credits & Models (dsh-connect-codearts)",
     "status.title": "Connection status",
     "status.ready": "Configured; ready to connect to the CodeArts gateway",
-    "status.needsCredential": "No credential saved; enter AK/SK first",
-    "accounts.title": "Account credential",
-    "accounts.accessKeyId": "Access Key ID",
-    "accounts.secretAccessKey": "Secret Access Key",
-    "accounts.securityToken": "Security token (optional)",
-    "accounts.domainId": "Domain ID (optional)",
-    "accounts.userId": "User ID (optional)",
-    "accounts.userName": "Display name (optional)",
+    "status.needsCredential": "No account configured",
+    "accounts.title": "Accounts & Credits",
     "accounts.save": "Save account",
-    "accounts.saved": "Account saved to the local credential store",
+    "accounts.saved": "Account credential saved",
     "catalog.title": "Model catalog",
-    "catalog.refresh": "Refresh models",
-    "catalog.source": "Merged from /snap-manager/v1/systemInfo/plugin and a static built-in catalog",
-    "welfare.title": "Benefits and credits",
+    "catalog.refresh": "Refresh from CodeArts",
+    "welfare.title": "Daily Benefits & Campaigns",
     "welfare.claim": "Claim today's benefit",
-    "welfare.claimed": "Claim request submitted",
-    "diagnosis.title": "Diagnostics",
-    "diagnosis.hint": "Only redacted information is shown; tokens are never written to files or sent to non-CodeArts endpoints."
+    "diagnosis.title": "Diagnostics"
   }
 };
 
@@ -109,183 +1876,356 @@ var settings_codearts_default = {
 var LOCALE_MESSAGES = settings_codearts_default ?? { zh: {}, en: {} };
 globalThis.__dshCodeArtsLocale = LOCALE_MESSAGES.zh ?? {};
 
-// src/client/index.tsx
-var import_jsx_runtime = require("react/jsx-runtime");
-var name = "dsh-connect-codearts";
-var inject = ["slots", "locale"];
-var STYLE_ID = "dsh-codearts-client-css";
-var CSS = [
-  ".dsm-codearts-page { display: flex; flex-direction: column; gap: 16px; padding: 16px; }",
-  ".dsm-codearts-card { border: 1px solid var(--dsh-border, #30363d); border-radius: 10px; padding: 14px; background: var(--dsh-panel, transparent); }",
-  ".dsm-codearts-card h3 { margin: 0 0 10px; font-size: 14px; }",
-  ".dsm-codearts-row { display: flex; gap: 8px; align-items: center; margin: 8px 0; }",
-  ".dsm-codearts-label { width: 152px; flex: 0 0 152px; opacity: 0.8; font-size: 12px; }",
-  ".dsm-codearts-input { flex: 1; min-width: 0; padding: 7px 9px; border-radius: 7px; border: 1px solid var(--dsh-border, #30363d); background: var(--dsh-input, #161b22); color: inherit; }",
-  ".dsm-codearts-button { padding: 7px 12px; border: 0; border-radius: 7px; cursor: pointer; background: #2f81f7; color: #fff; }",
-  ".dsm-codearts-button--secondary { background: #3d444d; }",
-  ".dsm-codearts-button:disabled { opacity: 0.55; cursor: not-allowed; }",
-  ".dsm-codearts-list { margin: 0; padding-left: 18px; font-size: 12px; }",
-  ".dsm-codearts-hint { font-size: 12px; opacity: 0.7; line-height: 1.5; }",
-  ".dsm-codearts-badge { display: inline-block; padding: 2px 7px; border-radius: 999px; background: rgba(47,129,247,0.16); color: #58a6ff; font-size: 11px; margin-right: 6px; }",
-  ".dsm-codearts-error { color: #f85149; font-size: 12px; }"
-].join("\n");
-async function request(path, init) {
-  const response = await fetch(ROUTE_PREFIX + path, init);
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data?.error?.message ?? "HTTP " + response.status);
-  return data;
+// src/client/ModelLabel.tsx
+var import_jsx_runtime8 = require("react/jsx-runtime");
+function ModelLabel(props) {
+  if (props.provider !== PROVIDER) return null;
+  const tag = props.model?.badge ? "CodeArts \xB7 " + props.model.badge : "CodeArts";
+  return /* @__PURE__ */ (0, import_jsx_runtime8.jsx)("span", { className: "dsm-codearts-model-tag", children: tag });
 }
-function ensureStyle() {
-  if (typeof document === "undefined" || document.getElementById(STYLE_ID)) return;
-  const style = document.createElement("style");
-  style.id = STYLE_ID;
-  style.textContent = CSS;
-  document.head.appendChild(style);
-}
-function CodeArtsSettingsCard() {
-  const t = (0, import_react.useMemo)(() => (key) => {
-    const value = globalThis.__dshCodeArtsLocale?.[key];
-    return value ?? key;
-  }, []);
-  const [status, setStatus] = (0, import_react.useState)(null);
-  const [models, setModels] = (0, import_react.useState)([]);
-  const [welfare, setWelfare] = (0, import_react.useState)([]);
-  const [usage, setUsage] = (0, import_react.useState)(null);
-  const [credential, setCredential] = (0, import_react.useState)({ accessKeyId: "", secretAccessKey: "", securityToken: "", domainId: "", userId: "", userName: "" });
-  const [message, setMessage] = (0, import_react.useState)("");
-  const [error, setError] = (0, import_react.useState)("");
-  const load = async () => {
-    setError("");
-    try {
-      const [s, m, w, u] = await Promise.all([
-        request("/status"),
-        request("/models"),
-        request("/welfare"),
-        request("/usage").catch(() => null)
-      ]);
-      setStatus(s);
-      setModels(Array.isArray(m) ? m : []);
-      setWelfare(Array.isArray(w) ? w : []);
-      setUsage(u);
-    } catch (e) {
-      setError(String(e?.message ?? e));
-    }
-  };
-  (0, import_react.useEffect)(() => {
-    ensureStyle();
-    load();
-  }, []);
-  const setField = (key) => (event) => setCredential((current) => ({ ...current, [key]: event.target.value }));
-  const save = async () => {
-    try {
-      await request("/credential", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(credential) });
-      setMessage(t("accounts.saved"));
-      setCredential((current) => ({ ...current, secretAccessKey: "" }));
-      load();
-    } catch (e) {
-      setError(String(e?.message ?? e));
-    }
-  };
-  const refresh = async () => {
-    try {
-      await request("/models", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
-      load();
-    } catch (e) {
-      setError(String(e?.message ?? e));
-    }
-  };
-  const claim = async (id) => {
-    try {
-      await request("/welfare", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) });
-      setMessage(t("welfare.claimed"));
-      load();
-    } catch (e) {
-      setError(String(e?.message ?? e));
-    }
-  };
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "dsm-codearts-page", children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("article", { className: "dsm-codearts-card", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { children: t("status.title") }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsm-codearts-badge", children: PROVIDER }),
-        status?.configured ? t("status.ready") : t("status.needsCredential")
-      ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-hint", children: [
-        "v",
-        PLUGIN_VERSION,
-        " \xB7 ",
-        status?.models?.length ?? 0,
-        " models"
-      ] }),
-      usage?.availableView ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "dsm-codearts-hint", children: usage.availableView }) : null
-    ] }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("article", { className: "dsm-codearts-card", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { children: t("accounts.title") }),
-      ["accessKeyId", "secretAccessKey", "securityToken", "domainId", "userId", "userName"].map((key) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-row", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsm-codearts-label", children: t("accounts." + key) }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", { className: "dsm-codearts-input", type: key === "secretAccessKey" ? "password" : "text", value: credential[key], onChange: setField(key) })
-      ] }, key)),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { className: "dsm-codearts-button", onClick: save, children: t("accounts.save") })
-    ] }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("article", { className: "dsm-codearts-card", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { children: t("catalog.title") }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { className: "dsm-codearts-button dsm-codearts-button--secondary", onClick: refresh, children: t("catalog.refresh") }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "dsm-codearts-list", children: models.map((model) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { children: [
-        model.name || model.id,
-        " ",
-        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsm-codearts-hint", children: [
-          "(",
-          model.id,
-          ")"
-        ] })
-      ] }, model.id)) })
-    ] }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("article", { className: "dsm-codearts-card", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { children: t("welfare.title") }),
-      welfare.map((item) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-row", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsm-codearts-label", children: item.title || item.id }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { className: "dsm-codearts-button dsm-codearts-button--secondary", disabled: !item.claimable, onClick: () => claim(item.id), children: t("welfare.claim") })
-      ] }, item.id))
-    ] }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("article", { className: "dsm-codearts-card", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { children: t("diagnosis.title") }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "dsm-codearts-hint", children: t("diagnosis.hint") }),
-      message ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "dsm-codearts-hint", children: message }) : null,
-      error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "dsm-codearts-error", children: error }) : null
-    ] })
-  ] });
-}
-function apply(ctx) {
-  const disposers = [];
-  if (typeof ctx.locale?.register === "function") {
-    ctx.effect?.(() => ctx.locale.register(LOCALE_NS, LOCALE_MESSAGES), "dsh-connect-codearts: settings copy");
-    ctx.locale.bind?.(LOCALE_NS);
-  }
-  const label = (locale) => locale?.t?.("nav.panel", LOCALE_NS) ?? locale?.t?.(LOCALE_NS + ".nav.panel") ?? "CodeArts";
-  const icon = () => import_react.default.createElement("span", { className: "dsm-codearts-badge" }, "C");
-  if (typeof ctx.slots?.inject === "function") {
-    disposers.push(ctx.slots.inject("settings.section", () => ctx.slots.register({
-      name: "settings.section",
-      id: SETTINGS_SECTION_ID,
-      order: 36,
-      locale: LOCALE_NS,
-      label
-    }, CodeArtsSettingsCard)));
-    disposers.push(ctx.slots.inject("settings.section.icon", () => ctx.slots.register({
-      name: "settings.section.icon",
-      id: SETTINGS_SECTION_ID,
-      order: 36
-    }, icon)));
-  }
-  ctx.effect?.(() => () => {
-    for (const dispose of disposers) {
-      try {
-        dispose?.();
-      } catch {
+
+// src/client/settings-jump.ts
+function tryClickSettingsNav(labelText) {
+  if (typeof document === "undefined") return false;
+  try {
+    const nodes = Array.from(document.querySelectorAll('button, a, [role="tab"], [role="menuitem"], li'));
+    for (const node of nodes) {
+      const text = (node.textContent ?? "").trim();
+      if (text === labelText || text.includes(labelText)) {
+        if (node instanceof HTMLElement) {
+          node.click();
+          return true;
+        }
       }
     }
-    if (typeof document !== "undefined") document.getElementById(STYLE_ID)?.remove();
-  });
+  } catch {
+  }
+  return false;
+}
+function openCodeArtsSettingsSection(options) {
+  const { sectionId, label, get, onGiveUp } = options;
+  const settingsNav = get("settingsNavigation");
+  if (settingsNav) {
+    try {
+      if (typeof settingsNav.open === "function") {
+        settingsNav.open({ sectionId, section: sectionId });
+        return true;
+      }
+      if (typeof settingsNav.openSettings === "function") {
+        settingsNav.openSettings(sectionId);
+        return true;
+      }
+      if (typeof settingsNav.navigate === "function") {
+        settingsNav.navigate(sectionId);
+        return true;
+      }
+    } catch {
+    }
+  }
+  const settingsUi = get("settingsUi");
+  if (settingsUi) {
+    try {
+      const fn = settingsUi.openSection ?? settingsUi.setActiveSection ?? settingsUi.selectSection;
+      if (typeof fn === "function") {
+        fn(sectionId);
+        return true;
+      }
+    } catch {
+    }
+  }
+  if (tryClickSettingsNav(label())) return true;
+  if (onGiveUp) {
+    try {
+      onGiveUp();
+      return true;
+    } catch {
+    }
+  }
+  return false;
+}
+
+// src/client/index.tsx
+var import_jsx_runtime9 = require("react/jsx-runtime");
+var name = "dsh-connect-codearts";
+var inject = ["slots", "locale"];
+var PANEL_ID = SETTINGS_SECTION_ID;
+function defaultSchedule(run, ms) {
+  try {
+    window.setTimeout(run, ms);
+  } catch {
+    run();
+  }
+}
+function apply(ctx) {
+  try {
+    const softGet = (serviceName) => {
+      try {
+        return ctx?.get?.(serviceName);
+      } catch {
+        return void 0;
+      }
+    };
+    const locale = softGet("locale") ?? ctx?.locale;
+    if (locale && typeof locale.register === "function") {
+      try {
+        ctx.effect?.(() => locale.register(LOCALE_NS, LOCALE_MESSAGES), "dsh-connect-codearts: settings copy");
+      } catch {
+        try {
+          locale.register(LOCALE_NS, LOCALE_MESSAGES);
+        } catch {
+        }
+      }
+    }
+    const t = typeof locale?.bind === "function" ? locale.bind(LOCALE_NS) : (key) => LOCALE_MESSAGES?.zh?.[key] ?? key;
+    const slots = softGet("slots") ?? ctx?.slots;
+    if (typeof slots?.inject !== "function" || typeof slots?.register !== "function") {
+      console.warn("[dsh-connect-codearts] settings slot API unavailable; HTTP routes remain active");
+      return;
+    }
+    const disposers = [];
+    let panelDisposers = [];
+    let sidebarEnabled = false;
+    let iconMono = false;
+    let settingsScope;
+    const openSettingsSection = () => openCodeArtsSettingsSection({
+      sectionId: SETTINGS_SECTION_ID,
+      label: () => t("nav.panel"),
+      get: softGet,
+      onGiveUp: () => {
+        const navigation = softGet("pluginNavigation");
+        if (navigation && typeof navigation.openBundle === "function") {
+          try {
+            navigation.openBundle(SETTINGS_SECTION_ID);
+          } catch {
+          }
+        }
+      }
+    });
+    const syncSidebarRow = () => {
+      for (const d of panelDisposers) {
+        try {
+          d();
+        } catch {
+        }
+      }
+      panelDisposers = [];
+      if (!sidebarEnabled) return;
+      if (typeof slots?.inject !== "function") return;
+      const dMain = slots.inject("main", () => {
+        return slots.register(
+          {
+            name: "main",
+            id: PANEL_ID,
+            order: 62,
+            inject: (injected) => ({
+              surface: "main",
+              backToConversation: injected?.backToConversation,
+              onSidebarPanelChanged: (v) => {
+                sidebarEnabled = v;
+                syncSidebarRow();
+              },
+              onIconStyleChanged: (m) => {
+                iconMono = m;
+                rebindSlots();
+              }
+            })
+          },
+          CodeArtsCard
+        );
+      });
+      if (typeof dMain === "function") panelDisposers.push(dMain);
+      const dSide = slots.inject("sidebar.panellist", () => {
+        return slots.register(
+          {
+            name: "sidebar.panellist",
+            id: PANEL_ID,
+            order: 62,
+            label: () => t("nav.panel"),
+            title: () => t("title"),
+            icon: () => /* @__PURE__ */ (0, import_jsx_runtime9.jsx)(PluginIcon, { size: 16, mono: iconMono })
+          },
+          () => null
+        );
+      });
+      if (typeof dSide === "function") panelDisposers.push(dSide);
+    };
+    const rebindSlots = () => {
+      for (const d of disposers) {
+        try {
+          d();
+        } catch {
+        }
+      }
+      disposers.length = 0;
+      const dSec = slots.inject("settings.section", () => {
+        const inner = [];
+        inner.push(slots.register(
+          {
+            name: "settings.section",
+            id: SETTINGS_SECTION_ID,
+            order: 37,
+            locale: LOCALE_NS,
+            label: () => t("nav.panel"),
+            inject: () => ({
+              surface: "settings",
+              onSidebarPanelChanged: (v) => {
+                sidebarEnabled = v;
+                syncSidebarRow();
+              },
+              onIconStyleChanged: (m) => {
+                if (iconMono !== m) {
+                  iconMono = m;
+                  rebindSlots();
+                }
+              }
+            })
+          },
+          CodeArtsCard
+        ));
+        try {
+          const dIcon = slots.inject(
+            "settings.section.icon",
+            () => slots.register(
+              {
+                name: "settings.section.icon",
+                id: SETTINGS_SECTION_ID,
+                key: SETTINGS_SECTION_ID,
+                order: 37
+              },
+              () => /* @__PURE__ */ (0, import_jsx_runtime9.jsx)(PluginIcon, { size: 16, mono: iconMono })
+            )
+          );
+          if (typeof dIcon === "function") inner.push(dIcon);
+        } catch {
+        }
+        return () => {
+          for (const d of inner) {
+            try {
+              d();
+            } catch {
+            }
+          }
+        };
+      });
+      if (typeof dSec === "function") disposers.push(dSec);
+      const dRight = slots.inject(
+        "conversation.input.right",
+        () => slots.register(
+          {
+            name: "conversation.input.right",
+            id: "dsh-connect-codearts-composer-credits",
+            key: PROVIDER,
+            order: 52,
+            inject: (injected) => ({
+              position: "composer",
+              useProjection: injected?.useProjection,
+              settingsScope,
+              onOpenSettings: openSettingsSection
+            })
+          },
+          ComposerCreditsGate
+        )
+      );
+      if (typeof dRight === "function") disposers.push(dRight);
+      const dDock = slots.inject(
+        "conversation.composer.dock",
+        () => slots.register(
+          {
+            name: "conversation.composer.dock",
+            id: "dsh-connect-codearts-composer-dock",
+            key: PROVIDER,
+            order: 52,
+            inject: (injected) => ({
+              position: "dock",
+              useProjection: injected?.useProjection,
+              settingsScope,
+              onOpenSettings: openSettingsSection
+            })
+          },
+          ComposerCreditsGate
+        )
+      );
+      if (typeof dDock === "function") disposers.push(dDock);
+      const dLabel = slots.inject(
+        "conversation.input.model.label",
+        () => slots.register(
+          {
+            name: "conversation.input.model.label",
+            id: "dsh-connect-codearts-model-label",
+            key: PROVIDER,
+            order: 52
+          },
+          ModelLabel
+        )
+      );
+      if (typeof dLabel === "function") disposers.push(dLabel);
+      syncSidebarRow();
+    };
+    const forms = softGet("configForms");
+    if (typeof forms?.whileServed === "function") {
+      ctx.effect?.(() => forms.whileServed?.([SETTINGS_SECTION_ID, PROVIDER, LOCALE_NS], (served) => {
+        const ns = [SETTINGS_SECTION_ID, PROVIDER, LOCALE_NS].find((c) => served.has(c)) ?? [...served].find((c) => /codearts/i.test(c));
+        settingsScope = ns === void 0 ? void 0 : forms.get?.(ns);
+        rebindSlots();
+        return () => {
+          for (const d of disposers) {
+            try {
+              d();
+            } catch {
+            }
+          }
+          disposers.length = 0;
+          for (const d of panelDisposers) {
+            try {
+              d();
+            } catch {
+            }
+          }
+          panelDisposers = [];
+        };
+      }), "dsh-connect-codearts: settings scope");
+    }
+    rebindSlots();
+    ctx.effect?.(() => () => {
+      for (const d of disposers) {
+        try {
+          d();
+        } catch {
+        }
+      }
+      disposers.length = 0;
+      for (const d of panelDisposers) {
+        try {
+          d();
+        } catch {
+        }
+      }
+      panelDisposers = [];
+    });
+    defaultSchedule(() => {
+      void (async () => {
+        try {
+          const snap = await apiFetch("/snapshot");
+          const nextMono = snap.capabilities?.iconStyle === "mono";
+          const nextSide = snap.capabilities?.sidebarPanelEnabled === true;
+          let changed = false;
+          if (iconMono !== nextMono) {
+            iconMono = nextMono;
+            changed = true;
+          }
+          if (sidebarEnabled !== nextSide) {
+            sidebarEnabled = nextSide;
+            changed = true;
+          }
+          if (changed) rebindSlots();
+        } catch {
+        }
+      })();
+    }, 50);
+    console.info("[dsh-connect-codearts] client slots registered");
+  } catch (error) {
+    console.error("[dsh-connect-codearts] client apply failed", error);
+  }
 }
 
 return module.exports; } });

@@ -1,0 +1,364 @@
+import React, { useEffect, useState } from 'react';
+import type { CodeArtsModelProbeResult, CodeArtsSnapshot } from '../types.js';
+
+const BUDGET_PRESETS = [
+  { label: '默认', value: 0 },
+  { label: '64K', value: 65536 },
+  { label: '128K', value: 131072 },
+  { label: '200K', value: 200000 },
+  { label: '256K', value: 262144 },
+  { label: '512K', value: 524288 },
+  { label: '1M', value: 1000000 },
+];
+
+const EFFORT_LABELS: Record<string, string> = {
+  off: '关闭思考',
+  low: '低',
+  medium: '中',
+  high: '高',
+  max: '最大',
+};
+
+function fmtK(tokens?: number): string {
+  if (!tokens || tokens <= 0) return '—';
+  if (tokens >= 1000000) return (tokens / 1000000).toFixed(1).replace(/\.0$/, '') + 'M';
+  if (tokens >= 1000) return Math.round(tokens / 1000) + 'K';
+  return String(tokens);
+}
+
+function sameArr(a: string[], b: string[]): boolean {
+  if (a.length !== b.length) return false;
+  const sa = [...a].sort();
+  const sb = [...b].sort();
+  return sa.every((v, i) => v === sb[i]);
+}
+
+function sameDict(a: Record<string, any>, b: Record<string, any>): boolean {
+  const ka = Object.keys(a).filter(k => a[k] !== undefined && a[k] !== '' && a[k] !== 0).sort();
+  const kb = Object.keys(b).filter(k => b[k] !== undefined && b[k] !== '' && b[k] !== 0).sort();
+  if (ka.length !== kb.length) return false;
+  return ka.every((k, i) => k === kb[i] && a[k] === b[k]);
+}
+
+function formatProbe(probe: CodeArtsModelProbeResult | undefined): string | null {
+  if (!probe) return null;
+  if (!probe.ok) return '✕ ' + (probe.error || '测试失败') + ' · ' + probe.latencyMs + ' ms';
+  const parts = ['✓ 可用', probe.latencyMs + ' ms'];
+  if (probe.ttftMs !== undefined) parts.push('首字 ' + probe.ttftMs + ' ms');
+  if (probe.tokensPerSec !== undefined) parts.push(probe.tokensPerSec + ' tok/s');
+  return parts.join(' · ');
+}
+
+export function ModelsPanel(props: {
+  snapshot: CodeArtsSnapshot;
+  apiFetch: <T = any>(path: string, init?: RequestInit) => Promise<T>;
+  onUpdate: (snap: CodeArtsSnapshot) => void;
+}) {
+  const { snapshot, apiFetch, onUpdate } = props;
+  const [busy, setBusy] = useState<string | undefined>();
+  const [err, setErr] = useState<string | undefined>();
+  const [notice, setNotice] = useState<string | undefined>();
+
+  const defaultImgIds = snapshot.imageSelectionExplicit
+    ? snapshot.capabilities.imageModelIds
+    : snapshot.models.filter(m => m.vision).map(m => m.id);
+
+  const [visibleIds, setVisibleIds] = useState<string[]>(snapshot.visibleModelIds);
+  const [imageIds, setImageIds] = useState<string[]>(defaultImgIds);
+  const [defaultEfforts, setDefaultEfforts] = useState<Record<string, string>>(snapshot.capabilities.defaultEfforts);
+  const [contextOverrides, setContextOverrides] = useState<Record<string, number>>(snapshot.capabilities.contextOverrides);
+
+  useEffect(() => {
+    setVisibleIds(snapshot.visibleModelIds);
+  }, [snapshot.visibleModelIds.join(',')]);
+
+  useEffect(() => {
+    setImageIds(
+      snapshot.imageSelectionExplicit
+        ? snapshot.capabilities.imageModelIds
+        : snapshot.models.filter(m => m.vision).map(m => m.id),
+    );
+  }, [snapshot.imageSelectionExplicit, snapshot.capabilities.imageModelIds.join(','), snapshot.models.length]);
+
+  useEffect(() => {
+    setDefaultEfforts(snapshot.capabilities.defaultEfforts);
+  }, [JSON.stringify(snapshot.capabilities.defaultEfforts)]);
+
+  useEffect(() => {
+    setContextOverrides(snapshot.capabilities.contextOverrides);
+  }, [JSON.stringify(snapshot.capabilities.contextOverrides)]);
+
+  const dirty = !sameArr(visibleIds, snapshot.visibleModelIds)
+    || !sameArr(imageIds, defaultImgIds)
+    || !sameDict(defaultEfforts, snapshot.capabilities.defaultEfforts)
+    || !sameDict(contextOverrides, snapshot.capabilities.contextOverrides);
+
+  const runAction = async (tag: string, fn: () => Promise<string | void>) => {
+    setBusy(tag);
+    setErr(undefined);
+    setNotice(undefined);
+    try {
+      const msg = await fn();
+      if (msg) setNotice(msg);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(undefined);
+    }
+  };
+
+  const toggleVisible = (id: string) => {
+    setVisibleIds(prev => (prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]));
+  };
+
+  const toggleImage = (id: string) => {
+    setImageIds(prev => (prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]));
+  };
+
+  return (
+    <section className="dsm-codearts-models" aria-label="模型">
+      {err ? <p className="dsm-codearts-error" role="alert">{err}</p> : null}
+      {notice ? <p className="dsm-codearts-ok-banner">{notice}</p> : null}
+
+      <div className="dsm-codearts-models-head">
+        <div className="dsm-codearts-models-title-wrap">
+          <h4 className="dsm-codearts-models-title">
+            <span>模型目录 ({snapshot.models.length})</span>
+            {dirty ? <span className="dsm-codearts-models-dirty">有未保存修改</span> : null}
+          </h4>
+          <p className="dsm-codearts-sub">
+            三源合并（agent → builtin → benefit），id 大小写敏感 · 已启用 {visibleIds.length} 个模型
+          </p>
+        </div>
+
+        <div className="dsm-codearts-models-head-actions">
+          <button
+            type="button"
+            className="dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm"
+            disabled={!!busy}
+            onClick={() => runAction('refreshModels', async () => {
+              const res = await apiFetch<{ snapshot: CodeArtsSnapshot }>('/models/refresh', {
+                method: 'POST',
+                body: JSON.stringify({}),
+              });
+              onUpdate(res.snapshot);
+              return '已从 CodeArts 刷新模型目录';
+            })}
+          >
+            {busy === 'refreshModels' ? '刷新中…' : '从 CodeArts 刷新'}
+          </button>
+          <button
+            type="button"
+            className="dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm"
+            disabled={!!busy || snapshot.models.length === 0}
+            onClick={() => runAction('probeEnabled', async () => {
+              const res = await apiFetch<{ snapshot: CodeArtsSnapshot }>('/models/probe-batch', {
+                method: 'POST',
+                body: JSON.stringify({ mode: 'enabled' }),
+              });
+              onUpdate(res.snapshot);
+              return '已完成启用模型连通性测试';
+            })}
+          >
+            {busy === 'probeEnabled' ? '测试中…' : '一键测试启用模型'}
+          </button>
+          <button
+            type="button"
+            className="dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm"
+            disabled={!!busy || snapshot.models.length === 0}
+            onClick={() => runAction('speedEnabled', async () => {
+              const res = await apiFetch<{ snapshot: CodeArtsSnapshot }>('/models/probe-batch', {
+                method: 'POST',
+                body: JSON.stringify({ mode: 'speedtest' }),
+              });
+              onUpdate(res.snapshot);
+              return '已完成启用模型测速';
+            })}
+          >
+            {busy === 'speedEnabled' ? '测速中…' : '一键测速启用模型'}
+          </button>
+        </div>
+      </div>
+
+      {snapshot.models.length === 0 ? (
+        <p className="dsm-codearts-off-notice">
+          {snapshot.catalogWarnings.length > 0
+            ? snapshot.catalogWarnings[0]
+            : '该账号没有返回任何可用模型（导入并配置凭据后可从 CodeArts 刷新真实模型目录）'}
+        </p>
+      ) : (
+        <div className="dsm-codearts-model-list">
+          {snapshot.models.map(model => {
+            const enabled = visibleIds.includes(model.id);
+            const imgOn = imageIds.includes(model.id);
+            const probe = snapshot.probes[model.id];
+            const probeText = formatProbe(probe);
+            const budget = contextOverrides[model.id] ?? 0;
+            const effort = defaultEfforts[model.id] ?? '';
+
+            return (
+              <div
+                key={model.id}
+                className={enabled ? 'dsm-codearts-model-row' : 'dsm-codearts-model-row dsm-codearts-model-row-disabled'}
+              >
+                <div className="dsm-codearts-model-head">
+                  <label className="dsm-codearts-model-enabled">
+                    <input
+                      type="checkbox"
+                      checked={enabled}
+                      onChange={() => toggleVisible(model.id)}
+                    />
+                    <span className="dsm-codearts-model-copy">
+                      <span className="dsm-codearts-model-name">
+                        <span>{model.name}</span>
+                        {model.name !== model.id ? (
+                          <span className="dsm-codearts-code">{model.id}</span>
+                        ) : null}
+                      </span>
+                      {model.benefit ? (
+                        <span className="dsm-codearts-badge dsm-codearts-badge-amber">福利 · maas_type</span>
+                      ) : (
+                        <span className="dsm-codearts-badge dsm-codearts-badge-gray">{model.source}</span>
+                      )}
+                    </span>
+                  </label>
+
+                  <div className="dsm-codearts-model-controls">
+                    <label className="dsm-codearts-inline-check">
+                      <input
+                        type="checkbox"
+                        checked={imgOn}
+                        onChange={() => toggleImage(model.id)}
+                      />
+                      <span>图片</span>
+                    </label>
+
+                    <select
+                      className="dsm-codearts-context-budget"
+                      value={budget}
+                      aria-label={model.id + ' 上下文预算'}
+                      onChange={e => {
+                        const val = Number(e.target.value);
+                        setContextOverrides(prev => {
+                          const next = { ...prev };
+                          if (val > 0) next[model.id] = val;
+                          else delete next[model.id];
+                          return next;
+                        });
+                      }}
+                    >
+                      {BUDGET_PRESETS.map(p => (
+                        <option key={p.value} value={p.value}>上下文: {p.label}</option>
+                      ))}
+                    </select>
+
+                    <select
+                      className="dsm-codearts-effort-select"
+                      value={effort}
+                      aria-label={model.id + ' 默认推理强度'}
+                      onChange={e => {
+                        const val = e.target.value;
+                        setDefaultEfforts(prev => {
+                          const next = { ...prev };
+                          if (val) next[model.id] = val;
+                          else delete next[model.id];
+                          return next;
+                        });
+                      }}
+                    >
+                      <option value="">推理: 默认</option>
+                      {model.efforts.map(ef => (
+                        <option key={ef} value={ef}>推理: {EFFORT_LABELS[ef] || ef}</option>
+                      ))}
+                    </select>
+
+                    <button
+                      type="button"
+                      className="dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm"
+                      disabled={!!busy}
+                      onClick={() => runAction('probe-' + model.id, async () => {
+                        const res = await apiFetch<{ snapshot: CodeArtsSnapshot }>('/models/probe', {
+                          method: 'POST',
+                          body: JSON.stringify({ modelId: model.id, speedtest: false }),
+                        });
+                        onUpdate(res.snapshot);
+                      })}
+                    >
+                      测试
+                    </button>
+                    <button
+                      type="button"
+                      className="dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm"
+                      disabled={!!busy}
+                      onClick={() => runAction('speed-' + model.id, async () => {
+                        const res = await apiFetch<{ snapshot: CodeArtsSnapshot }>('/models/probe', {
+                          method: 'POST',
+                          body: JSON.stringify({ modelId: model.id, speedtest: true }),
+                        });
+                        onUpdate(res.snapshot);
+                      })}
+                    >
+                      测速
+                    </button>
+                  </div>
+                </div>
+
+                <div className="dsm-codearts-model-details">
+                  <div className="dsm-codearts-model-meta">
+                    <span>上下文 {fmtK(model.contextWindow)}</span>
+                    <span>最大输出 {fmtK(model.maxTokens)}</span>
+                    {model.description ? <span>{model.description}</span> : null}
+                  </div>
+                </div>
+
+                {probeText ? (
+                  <p className={probe?.ok ? 'dsm-codearts-probe-line dsm-codearts-probe-ok' : 'dsm-codearts-probe-line dsm-codearts-probe-bad'}>
+                    {probeText}
+                  </p>
+                ) : null}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {dirty ? (
+        <div className="dsm-codearts-save-bar">
+          <button
+            type="button"
+            className="dsm-codearts-btn dsm-codearts-btn-outline"
+            disabled={!!busy}
+            onClick={() => {
+              setVisibleIds(snapshot.visibleModelIds);
+              setImageIds(defaultImgIds);
+              setDefaultEfforts(snapshot.capabilities.defaultEfforts);
+              setContextOverrides(snapshot.capabilities.contextOverrides);
+            }}
+          >
+            放弃修改
+          </button>
+          <button
+            type="button"
+            className="dsm-codearts-btn dsm-codearts-btn-primary"
+            disabled={!!busy}
+            onClick={() => runAction('saveModels', async () => {
+              const res = await apiFetch<{ snapshot: CodeArtsSnapshot }>('/models/save', {
+                method: 'POST',
+                body: JSON.stringify({
+                  visibleModelIds: visibleIds,
+                  imageModelIds: imageIds,
+                  defaultEfforts,
+                  contextOverrides,
+                }),
+              });
+              onUpdate(res.snapshot);
+              return '模型配置已保存并通知 DSH 刷新模型列表';
+            })}
+          >
+            {busy === 'saveModels' ? '保存中…' : '保存模型配置'}
+          </button>
+        </div>
+      ) : null}
+    </section>
+  );
+}
