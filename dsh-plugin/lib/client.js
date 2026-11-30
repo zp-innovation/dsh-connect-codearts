@@ -626,8 +626,10 @@ function CapabilitiesPanel(props) {
                 /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("option", { value: "mono", children: "\u5355\u8272\u6781\u7B80\u56FE\u6807" })
               ]
             }
-          ),
-          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dsm-codearts-sub", children: "\u8F6E\u8BE2\u95F4\u9694\uFF1A" }),
+          )
+        ] }),
+        /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dsm-codearts-row", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dsm-codearts-sub", children: "\u79EF\u5206\u8F6E\u8BE2\u95F4\u9694\uFF1A" }),
           /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)(
             "select",
             {
@@ -1987,6 +1989,13 @@ function apply(ctx) {
     let sidebarEnabled = false;
     let iconMono = false;
     let settingsScope;
+    const backToConversation = () => {
+      try {
+        const layout = softGet("layout");
+        layout?.selectPanel?.(null);
+      } catch {
+      }
+    };
     const openSettingsSection = () => openCodeArtsSettingsSection({
       sectionId: SETTINGS_SECTION_ID,
       label: () => t("nav.panel"),
@@ -2011,43 +2020,29 @@ function apply(ctx) {
       panelDisposers = [];
       if (!sidebarEnabled) return;
       if (typeof slots?.inject !== "function") return;
-      const dMain = slots.inject("main", () => {
-        return slots.register(
-          {
-            name: "main",
-            id: PANEL_ID,
-            order: 62,
-            inject: (injected) => ({
-              surface: "main",
-              backToConversation: injected?.backToConversation,
-              onSidebarPanelChanged: (v) => {
-                sidebarEnabled = v;
-                syncSidebarRow();
-              },
-              onIconStyleChanged: (m) => {
-                iconMono = m;
-                rebindSlots();
+      try {
+        const dSide = slots.inject(
+          "sidebar.panellist",
+          () => slots.register(
+            {
+              name: "sidebar.panellist",
+              id: PANEL_ID,
+              order: 6,
+              label: () => t("nav.panel")
+            },
+            (iconProps) => /* @__PURE__ */ (0, import_jsx_runtime9.jsx)(
+              PluginIcon,
+              {
+                size: typeof iconProps?.size === "number" ? iconProps.size : 16,
+                mono: iconMono,
+                style: { opacity: iconProps?.active === false ? 0.78 : 1 }
               }
-            })
-          },
-          CodeArtsCard
+            )
+          )
         );
-      });
-      if (typeof dMain === "function") panelDisposers.push(dMain);
-      const dSide = slots.inject("sidebar.panellist", () => {
-        return slots.register(
-          {
-            name: "sidebar.panellist",
-            id: PANEL_ID,
-            order: 62,
-            label: () => t("nav.panel"),
-            title: () => t("title"),
-            icon: () => /* @__PURE__ */ (0, import_jsx_runtime9.jsx)(PluginIcon, { size: 16, mono: iconMono })
-          },
-          () => null
-        );
-      });
-      if (typeof dSide === "function") panelDisposers.push(dSide);
+        if (typeof dSide === "function") panelDisposers.push(dSide);
+      } catch {
+      }
     };
     const rebindSlots = () => {
       for (const d of disposers) {
@@ -2069,8 +2064,10 @@ function apply(ctx) {
             inject: () => ({
               surface: "settings",
               onSidebarPanelChanged: (v) => {
-                sidebarEnabled = v;
-                syncSidebarRow();
+                if (sidebarEnabled !== v) {
+                  sidebarEnabled = v;
+                  syncSidebarRow();
+                }
               },
               onIconStyleChanged: (m) => {
                 if (iconMono !== m) {
@@ -2089,10 +2086,16 @@ function apply(ctx) {
               {
                 name: "settings.section.icon",
                 id: SETTINGS_SECTION_ID,
-                key: SETTINGS_SECTION_ID,
-                order: 37
+                locale: LOCALE_NS
               },
-              () => /* @__PURE__ */ (0, import_jsx_runtime9.jsx)(PluginIcon, { size: 16, mono: iconMono })
+              (iconProps) => /* @__PURE__ */ (0, import_jsx_runtime9.jsx)(
+                PluginIcon,
+                {
+                  size: typeof iconProps?.size === "number" ? iconProps.size : 16,
+                  mono: iconMono,
+                  style: { opacity: iconProps?.active === false ? 0.78 : 1 }
+                }
+              )
             )
           );
           if (typeof dIcon === "function") inner.push(dIcon);
@@ -2108,57 +2111,100 @@ function apply(ctx) {
         };
       });
       if (typeof dSec === "function") disposers.push(dSec);
-      const dRight = slots.inject(
-        "conversation.input.right",
-        () => slots.register(
-          {
-            name: "conversation.input.right",
-            id: "dsh-connect-codearts-composer-credits",
-            key: PROVIDER,
-            order: 52,
-            inject: (injected) => ({
-              position: "composer",
-              useProjection: injected?.useProjection,
-              settingsScope,
-              onOpenSettings: openSettingsSection
-            })
-          },
-          ComposerCreditsGate
-        )
-      );
-      if (typeof dRight === "function") disposers.push(dRight);
-      const dDock = slots.inject(
-        "conversation.composer.dock",
-        () => slots.register(
-          {
-            name: "conversation.composer.dock",
-            id: "dsh-connect-codearts-composer-dock",
-            key: PROVIDER,
-            order: 52,
-            inject: (injected) => ({
-              position: "dock",
-              useProjection: injected?.useProjection,
-              settingsScope,
-              onOpenSettings: openSettingsSection
-            })
-          },
-          ComposerCreditsGate
-        )
-      );
-      if (typeof dDock === "function") disposers.push(dDock);
-      const dLabel = slots.inject(
-        "conversation.input.model.label",
-        () => slots.register(
-          {
-            name: "conversation.input.model.label",
-            id: "dsh-connect-codearts-model-label",
-            key: PROVIDER,
-            order: 52
-          },
-          ModelLabel
-        )
-      );
-      if (typeof dLabel === "function") disposers.push(dLabel);
+      try {
+        const dMain = slots.inject(
+          "main",
+          () => slots.register(
+            {
+              name: "main",
+              key: PANEL_ID,
+              id: PANEL_ID,
+              locale: LOCALE_NS,
+              inject: () => ({
+                surface: "main",
+                backToConversation,
+                onSidebarPanelChanged: (v) => {
+                  if (sidebarEnabled !== v) {
+                    sidebarEnabled = v;
+                    syncSidebarRow();
+                  }
+                  if (!v) backToConversation();
+                },
+                onIconStyleChanged: (m) => {
+                  if (iconMono !== m) {
+                    iconMono = m;
+                    rebindSlots();
+                  }
+                }
+              })
+            },
+            CodeArtsCard
+          )
+        );
+        if (typeof dMain === "function") disposers.push(dMain);
+      } catch {
+      }
+      try {
+        const dRight = slots.inject(
+          "conversation.input.right",
+          () => slots.register(
+            {
+              name: "conversation.input.right",
+              id: "dsh-connect-codearts-composer-credits",
+              order: 7,
+              locale: LOCALE_NS,
+              inject: (injected) => ({
+                position: "composer",
+                useProjection: injected?.useProjection,
+                ...settingsScope ? { settingsScope } : {},
+                onOpenSettings: openSettingsSection
+              })
+            },
+            ComposerCreditsGate
+          )
+        );
+        if (typeof dRight === "function") disposers.push(dRight);
+      } catch {
+      }
+      try {
+        const dDock = slots.inject(
+          "conversation.composer.dock",
+          () => slots.register(
+            {
+              name: "conversation.composer.dock",
+              id: "dsh-connect-codearts-composer-dock",
+              order: 14,
+              locale: LOCALE_NS,
+              inject: (injected) => ({
+                position: "dock",
+                useProjection: injected?.useProjection,
+                ...settingsScope ? { settingsScope } : {},
+                onOpenSettings: openSettingsSection
+              })
+            },
+            ComposerCreditsGate
+          )
+        );
+        if (typeof dDock === "function") disposers.push(dDock);
+      } catch {
+      }
+      try {
+        const spec = slots?.spec?.("conversation.input.model.label");
+        if (!spec || spec.kind === "keyed") {
+          const dLabel = slots.inject(
+            "conversation.input.model.label",
+            () => slots.register(
+              {
+                name: "conversation.input.model.label",
+                key: PROVIDER
+              },
+              ModelLabel
+            )
+          );
+          if (typeof dLabel === "function") disposers.push(dLabel);
+        }
+      } catch {
+      }
       syncSidebarRow();
     };
     const forms = softGet("configForms");

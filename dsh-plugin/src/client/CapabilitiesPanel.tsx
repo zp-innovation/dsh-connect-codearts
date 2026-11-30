@@ -136,7 +136,9 @@ export function CapabilitiesPanel(props: {
               <option value="mono">单色极简图标</option>
             </select>
 
-            <span className="dsm-codearts-sub">轮询间隔：</span>
+          </div>
+          <div className="dsm-codearts-row">
+            <span className="dsm-codearts-sub">积分轮询间隔：</span>
             <select
               className="dsm-codearts-select"
               value={String(pollIntervalSec)}

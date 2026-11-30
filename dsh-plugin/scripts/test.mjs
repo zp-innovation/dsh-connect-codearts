@@ -143,4 +143,8 @@ assert.equal(hostIsLoopback('evil.example.com'), false);
 assert.equal(originIsLoopback('http://localhost:3000'), true);
 assert.equal(originIsLoopback('https://evil.example.com'), false);
 
+const clientEntry = readFileSync(resolve(base, 'src/client/index.tsx'), 'utf8');
+assert.match(clientEntry, /name:\s*'main'[\s\S]*?key:\s*PANEL_ID/);
+assert.match(clientEntry, /name:\s*'sidebar\.panellist'/);
+
 console.log('dsh-connect-codearts static and behavioral checks passed');
