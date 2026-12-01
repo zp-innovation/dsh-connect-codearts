@@ -152,4 +152,6 @@ export interface CodeArtsSnapshot {
   };
   recentFailures: string[];
   logs: string[];
+  /** 服务端构建耗时（毫秒），仅用于验证首开速度 */
+  snapshotMs?: number;
 }

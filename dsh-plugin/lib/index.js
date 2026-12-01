@@ -899,6 +899,7 @@ var THINKING_RESERVE = 1024;
 var MAX_TOOL_CALLS = 64;
 var CATALOG_TTL_MS = 5 * 60 * 1e3;
 var CREDIT_CACHE_TTL_MS = 10 * 60 * 1e3;
+var WELFARE_CACHE_TTL_MS = 5 * 60 * 1e3;
 var WELFARE_DAY_OFFSET_MS = 8 * 60 * 60 * 1e3;
 var WELFARE_MIN_GAP_MS = 10 * 60 * 1e3;
 var WELFARE_MAX_ATTEMPTS = 6;
@@ -2458,6 +2459,7 @@ var CodeArtsUpstreamClient = class {
     this.modelsFetchedAt = 0;
     this.modelWarnings = [];
     this.usageCache = /* @__PURE__ */ new Map();
+    this.welfareCache = void 0;
     this.sessionOpen = options.sessionOpen;
     this.sessionClose = options.sessionClose;
     this.clockNow = options.clockNow ?? (() => Date.now());
@@ -2769,17 +2771,21 @@ var CodeArtsUpstreamClient = class {
     this.usageCache.set(accountId, { atMs: now, credits: snapshot2 });
     return snapshot2;
   }
-  async welfareCampaigns() {
+  async welfareCampaigns(force = false) {
+    const now = this.clockNow();
+    if (!force && this.welfareCache && now - this.welfareCache.atMs < WELFARE_CACHE_TTL_MS) {
+      return this.welfareCache.value;
+    }
     const url = this.apiBase + WELFARE_DELIVERY_PATH;
     const response = await this.signedFetch(url, {
       method: "GET",
       headers: { "Content-Type": "application/json", "Agent-Type": "PromptCenter" }
     }, { includeHost: true, domainless: true });
-    if (!response.ok) return [];
+    if (!response.ok) return this.welfareCache?.value ?? [];
     const data = await this.readJsonResponse(response).catch(() => ({}));
-    if (finiteNumber2(data?.code, -1) !== 0) return [];
+    if (finiteNumber2(data?.code, -1) !== 0) return this.welfareCache?.value ?? [];
     const rows = asArray(firstDefined(data?.data?.items, data?.data?.campaigns, data?.campaigns, data?.data));
-    return rows.map((row) => {
+    const mapped = rows.map((row) => {
       const id = String(firstDefined(row.campaignId, row.id) ?? "");
       const kind = String(firstDefined(row.type, row.kind) ?? "");
       return {
@@ -2794,6 +2800,8 @@ var CodeArtsUpstreamClient = class {
         benefitUnit: String(firstDefined(row.benefitUnit, row.benefit_unit, ""))
       };
     }).filter((row) => row.id);
+    this.welfareCache = { atMs: now, value: mapped };
+    return mapped;
   }
   welfareLedgerSummary() {
     const now = this.clockNow();
@@ -3170,7 +3178,23 @@ function apply(ctx, initialConfig) {
     logInfo("oauth credential saved:", saved.identity);
     return saved;
   };
+  let detailInflight = null;
+  const runDetailFetch = (force) => {
+    if (detailInflight) return detailInflight;
+    detailInflight = Promise.allSettled([
+      client.usage({ force }),
+      client.listModels(force).then((list) => {
+        adapter.setModels(client.models);
+        return list;
+      }),
+      client.welfareCampaigns(force)
+    ]).finally(() => {
+      detailInflight = null;
+    });
+    return detailInflight;
+  };
   const buildSnapshot = async (options = {}) => {
+    const startedAtMs = Date.now();
     const live = readLiveConfig();
     const caps = capabilitiesFromConfig(live);
     const active = store.get();
@@ -3180,30 +3204,24 @@ function apply(ctx, initialConfig) {
     let campaigns = [];
     let campaignsError;
     if (active) {
-      if (options.refresh || options.detail) {
-        try {
-          credits = await client.usage({ force: Boolean(options.refresh) });
-        } catch (error) {
-          creditsError = safeErrorMessage(error);
+      if (options.detail || options.refresh) {
+        const [usageResult, modelsResult, welfareResult] = await runDetailFetch(Boolean(options.refresh));
+        if (usageResult.status === "fulfilled") {
+          credits = usageResult.value;
+        } else {
+          creditsError = safeErrorMessage(usageResult.reason);
           recordFailure(creditsError);
+        }
+        if (modelsResult.status === "rejected") recordFailure(modelsResult.reason);
+        if (welfareResult.status === "fulfilled") {
+          campaigns = welfareResult.value;
+        } else {
+          campaignsError = safeErrorMessage(welfareResult.reason);
         }
       } else {
         const cached = client.getCachedUsage(activeId);
         if (cached?.credits) credits = cached.credits;
         else if (cached?.error) creditsError = cached.error;
-      }
-      if (options.detail || options.refresh) {
-        try {
-          await client.listModels(Boolean(options.refresh));
-          adapter.setModels(client.models);
-        } catch (error) {
-          recordFailure(error);
-        }
-        try {
-          campaigns = await client.welfareCampaigns();
-        } catch (error) {
-          campaignsError = safeErrorMessage(error);
-        }
       }
     }
     const accounts = store.listAccounts().map((acc) => {
@@ -3255,7 +3273,8 @@ function apply(ctx, initialConfig) {
         credentialRefreshConfigured: Boolean(caps.credentialRefreshCapability)
       },
       recentFailures: readFailures(),
-      logs: readLogs(60)
+      logs: readLogs(60),
+      snapshotMs: Date.now() - startedAtMs
     };
   };
   const status = () => ({

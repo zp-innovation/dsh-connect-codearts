@@ -33,6 +33,8 @@ export const THINKING_RESERVE = 1024;
 export const MAX_TOOL_CALLS = 64;
 export const CATALOG_TTL_MS = 5 * 60 * 1000;
 export const CREDIT_CACHE_TTL_MS = 10 * 60 * 1000;
+export const WELFARE_CACHE_TTL_MS = 5 * 60 * 1000;
+export const SNAPSHOT_MEMO_TTL_MS = 1500;
 
 export const WELFARE_DAY_OFFSET_MS = 8 * 60 * 60 * 1000;
 export const WELFARE_MIN_GAP_MS = 10 * 60 * 1000;

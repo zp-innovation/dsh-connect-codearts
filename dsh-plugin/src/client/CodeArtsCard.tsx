@@ -41,6 +41,45 @@ export async function apiFetch<T = any>(subPath: string, init?: RequestInit): Pr
   return data as T;
 }
 
+const SNAPSHOT_CACHE_KEY = 'dsh-connect-codearts/snapshot-cache/v1';
+const SNAPSHOT_CACHE_MAX_CHARS = 512 * 1024;
+
+function readCachedSnapshot(): CodeArtsSnapshot | undefined {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return undefined;
+    const raw = window.localStorage.getItem(SNAPSHOT_CACHE_KEY);
+    if (!raw) return undefined;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return undefined;
+    if (!Array.isArray(parsed.accounts) || !parsed.capabilities) return undefined;
+    return parsed as CodeArtsSnapshot;
+  } catch {
+    return undefined;
+  }
+}
+
+function writeCachedSnapshot(snap: CodeArtsSnapshot): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    const text = JSON.stringify({ ...snap, logs: [], recentFailures: [] });
+    if (text.length > SNAPSHOT_CACHE_MAX_CHARS) return;
+    window.localStorage.setItem(SNAPSHOT_CACHE_KEY, text);
+  } catch {}
+}
+
+function mergeSnapshots(prev: CodeArtsSnapshot | undefined, next: CodeArtsSnapshot): CodeArtsSnapshot {
+  if (!prev) return next;
+  const merged: CodeArtsSnapshot = { ...next };
+  if (!next.models?.length && prev.models?.length) merged.models = prev.models;
+  if (!next.visibleModelIds?.length && prev.visibleModelIds?.length) merged.visibleModelIds = prev.visibleModelIds;
+  if (!next.credits && prev.credits) merged.credits = prev.credits;
+  const nextCampaigns = next.welfare?.campaigns ?? [];
+  if (!nextCampaigns.length && (prev.welfare?.campaigns?.length ?? 0) > 0) {
+    merged.welfare = { ...next.welfare, campaigns: prev.welfare!.campaigns };
+  }
+  return merged;
+}
+
 function dotColor(status?: CodeArtsSnapshot['status'], enabled = true): string {
   if (!enabled) return 'var(--dsw-alias-label-dimmed, #71717a)';
   if (status === 'signed-in') return 'var(--dsw-alias-state-success-primary, #22a06b)';
@@ -55,10 +94,12 @@ export function CodeArtsCard(props: {
   onIconStyleChanged?: (mono: boolean) => void;
 }) {
   const [panel, setPanel] = useState<CodeArtsTabKey>('account');
-  const [snapshot, setSnapshot] = useState<CodeArtsSnapshot | undefined>();
+  const [snapshot, setSnapshot] = useState<CodeArtsSnapshot | undefined>(() => readCachedSnapshot());
   const [loadErr, setLoadErr] = useState<string | undefined>();
   const [toggling, setToggling] = useState(false);
   const mounted = useRef(true);
+  const painted = useRef(snapshot !== undefined);
+  const snapshotRef = useRef<CodeArtsSnapshot | undefined>(snapshot);
 
   useEffect(() => {
     mounted.current = true;
@@ -78,20 +119,32 @@ export function CodeArtsCard(props: {
 
   const syncSnapshot = useCallback((snap: CodeArtsSnapshot) => {
     if (!mounted.current) return;
-    setSnapshot(snap);
+    const merged = mergeSnapshots(snapshotRef.current, snap);
+    painted.current = true;
+    snapshotRef.current = merged;
+    writeCachedSnapshot(merged);
+    setSnapshot(merged);
     props.onSidebarPanelChanged?.(snap.capabilities.sidebarPanelEnabled);
     props.onIconStyleChanged?.(snap.capabilities.iconStyle === 'mono');
   }, [props.onSidebarPanelChanged, props.onIconStyleChanged]);
 
   const loadSnapshot = useCallback(async () => {
+    // 第一段：轻量快照（服务端只用内存缓存，不出网），先把界面画出来
+    try {
+      const fast = await apiFetch<CodeArtsSnapshot>('/snapshot');
+      if (!mounted.current) return;
+      setLoadErr(undefined);
+      syncSnapshot(fast);
+    } catch (e) {
+      if (mounted.current && !painted.current) setLoadErr(e instanceof Error ? e.message : String(e));
+      return;
+    }
+    // 第二段：积分 / 模型目录 / 福利，后台补齐，不挡首屏
     try {
       const data = await apiFetch<CodeArtsSnapshot>('/snapshot?detail=1');
       if (!mounted.current) return;
-      setLoadErr(undefined);
       syncSnapshot(data);
-    } catch (e) {
-      if (mounted.current) setLoadErr(e instanceof Error ? e.message : String(e));
-    }
+    } catch {}
   }, [syncSnapshot]);
 
   useEffect(() => {

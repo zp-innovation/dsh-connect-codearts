@@ -330,7 +330,22 @@ export function apply(ctx, initialConfig) {
     return saved;
   };
 
+  let detailInflight = null;
+  const runDetailFetch = force => {
+    if (detailInflight) return detailInflight;
+    detailInflight = Promise.allSettled([
+      client.usage({ force }),
+      client.listModels(force).then(list => {
+        adapter.setModels(client.models);
+        return list;
+      }),
+      client.welfareCampaigns(force),
+    ]).finally(() => { detailInflight = null; });
+    return detailInflight;
+  };
+
   const buildSnapshot = async (options = {}) => {
+    const startedAtMs = Date.now();
     const live = readLiveConfig();
     const caps = capabilitiesFromConfig(live);
     const active = store.get();
@@ -342,31 +357,24 @@ export function apply(ctx, initialConfig) {
     let campaignsError;
 
     if (active) {
-      if (options.refresh || options.detail) {
-        try {
-          credits = await client.usage({ force: Boolean(options.refresh) });
-        } catch (error) {
-          creditsError = safeErrorMessage(error);
+      if (options.detail || options.refresh) {
+        const [usageResult, modelsResult, welfareResult] = await runDetailFetch(Boolean(options.refresh));
+        if (usageResult.status === 'fulfilled') {
+          credits = usageResult.value;
+        } else {
+          creditsError = safeErrorMessage(usageResult.reason);
           recordFailure(creditsError);
+        }
+        if (modelsResult.status === 'rejected') recordFailure(modelsResult.reason);
+        if (welfareResult.status === 'fulfilled') {
+          campaigns = welfareResult.value;
+        } else {
+          campaignsError = safeErrorMessage(welfareResult.reason);
         }
       } else {
         const cached = client.getCachedUsage(activeId);
         if (cached?.credits) credits = cached.credits;
         else if (cached?.error) creditsError = cached.error;
-      }
-
-      if (options.detail || options.refresh) {
-        try {
-          await client.listModels(Boolean(options.refresh));
-          adapter.setModels(client.models);
-        } catch (error) {
-          recordFailure(error);
-        }
-        try {
-          campaigns = await client.welfareCampaigns();
-        } catch (error) {
-          campaignsError = safeErrorMessage(error);
-        }
       }
     }
 
@@ -430,6 +438,7 @@ export function apply(ctx, initialConfig) {
       },
       recentFailures: readFailures(),
       logs: readLogs(60),
+      snapshotMs: Date.now() - startedAtMs,
     };
   };
 

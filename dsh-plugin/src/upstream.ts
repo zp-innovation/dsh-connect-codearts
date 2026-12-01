@@ -14,6 +14,7 @@ import {
   UPSTREAM_LANGUAGE,
   UPSTREAM_PLUGIN_NAME,
   UPSTREAM_PLUGIN_VERSION,
+  WELFARE_CACHE_TTL_MS,
   WELFARE_CLAIM_PATH,
   WELFARE_CONFIRM_PATH,
   WELFARE_DAY_OFFSET_MS,
@@ -152,6 +153,7 @@ export class CodeArtsUpstreamClient {
     this.modelsFetchedAt = 0;
     this.modelWarnings = [];
     this.usageCache = new Map();
+    this.welfareCache = undefined;
     this.sessionOpen = options.sessionOpen;
     this.sessionClose = options.sessionClose;
     this.clockNow = options.clockNow ?? (() => Date.now());
@@ -480,17 +482,21 @@ export class CodeArtsUpstreamClient {
     return snapshot;
   }
 
-  async welfareCampaigns() {
+  async welfareCampaigns(force = false) {
+    const now = this.clockNow();
+    if (!force && this.welfareCache && now - this.welfareCache.atMs < WELFARE_CACHE_TTL_MS) {
+      return this.welfareCache.value;
+    }
     const url = this.apiBase + WELFARE_DELIVERY_PATH;
     const response = await this.signedFetch(url, {
       method: 'GET',
       headers: { 'Content-Type': 'application/json', 'Agent-Type': 'PromptCenter' },
     }, { includeHost: true, domainless: true });
-    if (!response.ok) return [];
+    if (!response.ok) return this.welfareCache?.value ?? [];
     const data = await this.readJsonResponse(response).catch(() => ({}));
-    if (finiteNumber(data?.code, -1) !== 0) return [];
+    if (finiteNumber(data?.code, -1) !== 0) return this.welfareCache?.value ?? [];
     const rows = asArray(firstDefined(data?.data?.items, data?.data?.campaigns, data?.campaigns, data?.data));
-    return rows.map(row => {
+    const mapped = rows.map(row => {
       const id = String(firstDefined(row.campaignId, row.id) ?? '');
       const kind = String(firstDefined(row.type, row.kind) ?? '');
       return {
@@ -505,6 +511,8 @@ export class CodeArtsUpstreamClient {
         benefitUnit: String(firstDefined(row.benefitUnit, row.benefit_unit, '')),
       };
     }).filter(row => row.id);
+    this.welfareCache = { atMs: now, value: mapped };
+    return mapped;
   }
 
   welfareLedgerSummary() {

@@ -38,6 +38,7 @@ var MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 var MAX_CATALOG_BYTES = 16 * 1024 * 1024;
 var CATALOG_TTL_MS = 5 * 60 * 1e3;
 var CREDIT_CACHE_TTL_MS = 10 * 60 * 1e3;
+var WELFARE_CACHE_TTL_MS = 5 * 60 * 1e3;
 var WELFARE_DAY_OFFSET_MS = 8 * 60 * 60 * 1e3;
 var WELFARE_MIN_GAP_MS = 10 * 60 * 1e3;
 var OAUTH_STATE_TTL_MS = 10 * 60 * 1e3;
@@ -1486,6 +1487,42 @@ async function apiFetch(subPath, init) {
   if (!res.ok || errMsg) throw new Error(errMsg || "Request failed (" + res.status + ")");
   return data;
 }
+var SNAPSHOT_CACHE_KEY = "dsh-connect-codearts/snapshot-cache/v1";
+var SNAPSHOT_CACHE_MAX_CHARS = 512 * 1024;
+function readCachedSnapshot() {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return void 0;
+    const raw = window.localStorage.getItem(SNAPSHOT_CACHE_KEY);
+    if (!raw) return void 0;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return void 0;
+    if (!Array.isArray(parsed.accounts) || !parsed.capabilities) return void 0;
+    return parsed;
+  } catch {
+    return void 0;
+  }
+}
+function writeCachedSnapshot(snap) {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return;
+    const text = JSON.stringify({ ...snap, logs: [], recentFailures: [] });
+    if (text.length > SNAPSHOT_CACHE_MAX_CHARS) return;
+    window.localStorage.setItem(SNAPSHOT_CACHE_KEY, text);
+  } catch {
+  }
+}
+function mergeSnapshots(prev, next) {
+  if (!prev) return next;
+  const merged = { ...next };
+  if (!next.models?.length && prev.models?.length) merged.models = prev.models;
+  if (!next.visibleModelIds?.length && prev.visibleModelIds?.length) merged.visibleModelIds = prev.visibleModelIds;
+  if (!next.credits && prev.credits) merged.credits = prev.credits;
+  const nextCampaigns = next.welfare?.campaigns ?? [];
+  if (!nextCampaigns.length && (prev.welfare?.campaigns?.length ?? 0) > 0) {
+    merged.welfare = { ...next.welfare, campaigns: prev.welfare.campaigns };
+  }
+  return merged;
+}
 function dotColor(status, enabled = true) {
   if (!enabled) return "var(--dsw-alias-label-dimmed, #71717a)";
   if (status === "signed-in") return "var(--dsw-alias-state-success-primary, #22a06b)";
@@ -1494,10 +1531,12 @@ function dotColor(status, enabled = true) {
 }
 function CodeArtsCard(props) {
   const [panel, setPanel] = (0, import_react4.useState)("account");
-  const [snapshot, setSnapshot] = (0, import_react4.useState)();
+  const [snapshot, setSnapshot] = (0, import_react4.useState)(() => readCachedSnapshot());
   const [loadErr, setLoadErr] = (0, import_react4.useState)();
   const [toggling, setToggling] = (0, import_react4.useState)(false);
   const mounted = (0, import_react4.useRef)(true);
+  const painted = (0, import_react4.useRef)(snapshot !== void 0);
+  const snapshotRef = (0, import_react4.useRef)(snapshot);
   (0, import_react4.useEffect)(() => {
     mounted.current = true;
     if (typeof document !== "undefined") {
@@ -1517,18 +1556,29 @@ function CodeArtsCard(props) {
   }, []);
   const syncSnapshot = (0, import_react4.useCallback)((snap) => {
     if (!mounted.current) return;
-    setSnapshot(snap);
+    const merged = mergeSnapshots(snapshotRef.current, snap);
+    painted.current = true;
+    snapshotRef.current = merged;
+    writeCachedSnapshot(merged);
+    setSnapshot(merged);
     props.onSidebarPanelChanged?.(snap.capabilities.sidebarPanelEnabled);
     props.onIconStyleChanged?.(snap.capabilities.iconStyle === "mono");
   }, [props.onSidebarPanelChanged, props.onIconStyleChanged]);
   const loadSnapshot = (0, import_react4.useCallback)(async () => {
     try {
-      const data = await apiFetch("/snapshot?detail=1");
+      const fast = await apiFetch("/snapshot");
       if (!mounted.current) return;
       setLoadErr(void 0);
-      syncSnapshot(data);
+      syncSnapshot(fast);
     } catch (e) {
-      if (mounted.current) setLoadErr(e instanceof Error ? e.message : String(e));
+      if (mounted.current && !painted.current) setLoadErr(e instanceof Error ? e.message : String(e));
+      return;
+    }
+    try {
+      const data = await apiFetch("/snapshot?detail=1");
+      if (!mounted.current) return;
+      syncSnapshot(data);
+    } catch {
     }
   }, [syncSnapshot]);
   (0, import_react4.useEffect)(() => {
