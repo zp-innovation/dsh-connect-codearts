@@ -264,6 +264,14 @@ assert.deepEqual(info.inputModalities, ['text', 'image']);
 assert.deepEqual(info.reasoning.efforts.map(e => e.id), ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
 assert.equal(info.reasoning.defaultEffort, 'none');
 assert.equal(adapterForInfo.decorateModel({ id: 'x', name: 'X', supportsImages: false }).reasoning.defaultEffort, undefined);
+// resolveModel 必须让装饰结果盖住上游原始行，否则宿主读到的还是“没有档位、没有图片开关”的模型。
+const rawOnlyClient = { models: [{ id: 'glm-5.2', name: 'GLM-5.2', contextWindow: 202752, maxOutputTokens: 65536, supportsImages: true, providerModel: 'glm-5.2' }] };
+const resolveAdapter = new CodeArtsAdapter(rawOnlyClient, { getPreferences: () => ({ imageSelectionExplicit: true, imageModelIds: [] }) });
+const resolvedInfo = await resolveAdapter.resolveModel('codearts', 'GLM-5.2');
+assert.equal(resolvedInfo.id, 'glm-5.2');
+assert.equal(resolvedInfo.reasoning.efforts.length, 7);
+assert.deepEqual(resolvedInfo.inputModalities, ['text']);
+assert.equal(resolvedInfo.context.contextWindow, 202752);
 
 assert.equal(hostIsLoopback('127.0.0.1:56294'), true);
 assert.equal(hostIsLoopback('evil.example.com'), false);

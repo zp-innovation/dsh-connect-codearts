@@ -2129,7 +2129,7 @@ var CodeArtsAdapter = class {
     const exact = this.client.models.find((row) => row.id === model);
     const found = exact ?? this.client.models.find((row) => row.id.toLowerCase() === model.toLowerCase());
     if (!found) throw new Error("model_not_found");
-    return { provider, ...this.decorateModel(found), ...found, id: found.id, name: found.name };
+    return { provider, ...found, ...this.decorateModel(found), id: found.id, name: found.name };
   }
   async prepareCall(provider, model, signal) {
     const resolved = await this.resolveModel(provider, model, signal);

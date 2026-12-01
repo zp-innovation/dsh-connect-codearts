@@ -256,7 +256,8 @@ export class CodeArtsAdapter {
     const exact = this.client.models.find(row => row.id === model);
     const found = exact ?? this.client.models.find(row => row.id.toLowerCase() === model.toLowerCase());
     if (!found) throw new Error('model_not_found');
-    return { provider, ...this.decorateModel(found), ...found, id: found.id, name: found.name };
+    // 上游原始行在前，装饰结果在后：否则 context/reasoning/inputModalities 与图片开关都会被原始行盖掉。
+    return { provider, ...found, ...this.decorateModel(found), id: found.id, name: found.name };
   }
 
   async prepareCall(provider, model, signal) {
