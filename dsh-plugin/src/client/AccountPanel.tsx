@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
-import type { CodeArtsSnapshot } from '../types.js';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import type { CodeArtsPublicAccount, CodeArtsSnapshot, CodeArtsUsageSnapshot } from '../types.js';
 
 function formatExpire(ms?: number | null): string {
   if (!ms || !Number.isFinite(ms)) return '随订阅周期';
@@ -15,6 +16,102 @@ function formatExpire(ms?: number | null): string {
   }
 }
 
+function formatNum(n?: number | null): string {
+  if (typeof n !== 'number' || !Number.isFinite(n)) return '0';
+  const rounded = Math.round(n * 100) / 100;
+  return rounded.toLocaleString();
+}
+
+function formatRelativeTtl(expiresAt?: number): string {
+  if (!expiresAt || !Number.isFinite(expiresAt)) return '未知';
+  const diffMs = expiresAt - Date.now();
+  if (diffMs <= 0) return '已过期';
+  const mins = Math.round(diffMs / 60_000);
+  if (mins < 60) return mins + ' 分钟后';
+  const hours = diffMs / 3_600_000;
+  if (hours < 24) return (Math.round(hours * 10) / 10) + ' 小时后';
+  const days = Math.round(hours / 24);
+  return days + ' 天后';
+}
+
+interface WalletBarItem {
+  key: string;
+  label: string;
+  remain: number;
+  total?: number;
+}
+
+function buildWalletBars(credits: CodeArtsUsageSnapshot): WalletBarItem[] {
+  const walletMap = new Map(credits.wallets.map(w => [w.name, w]));
+  const rowMap = new Map(credits.credits.map(r => [r.name, r]));
+
+  const pkg = walletMap.get('usageTotalPackageCredit');
+  const basic = walletMap.get('usageBasicPackageCredit');
+  const onDemand = walletMap.get('usageOnDemandPackageCredit');
+  const bonus = walletMap.get('usageBonusPackageCredit');
+
+  const basicRow = rowMap.get('基础包积分');
+  const bonusRow = rowMap.get('赠送积分');
+
+  const pkgRemain = pkg?.remain ?? Math.max(0, (credits.totalCredit ?? 0) - (credits.usedCredit ?? 0));
+  const pkgTotal = pkg?.total ?? credits.totalCredit;
+
+  return [
+    {
+      key: 'usageTotalPackageCredit',
+      label: '套餐积分',
+      remain: pkgRemain,
+      total: pkgTotal,
+    },
+    {
+      key: 'usageBasicPackageCredit',
+      label: '基础包积分',
+      remain: basic?.remain ?? basicRow?.remain ?? 0,
+      total: basic?.total ?? basicRow?.total,
+    },
+    {
+      key: 'usageOnDemandPackageCredit',
+      label: '按需付费积分',
+      remain: onDemand?.remain ?? 0,
+      total: onDemand?.total,
+    },
+    {
+      key: 'usageBonusPackageCredit',
+      label: '赠送积分',
+      remain: bonus?.remain ?? bonusRow?.remain ?? 0,
+      total: bonus?.total ?? bonusRow?.total,
+    },
+  ];
+}
+
+function accountStatusBadge(acc: CodeArtsPublicAccount): { cls: string; text: string; title?: string } {
+  if (acc.needsRelogin) {
+    return {
+      cls: 'dsm-codearts-badge dsm-codearts-badge-red',
+      text: '● 需重登',
+      title: acc.needsReloginReason || acc.lastRefreshError || undefined,
+    };
+  }
+  if (acc.refreshCooldownUntil && acc.refreshCooldownUntil > Date.now()) {
+    return {
+      cls: 'dsm-codearts-badge dsm-codearts-badge-amber',
+      text: '● 冷却中',
+      title: acc.lastRefreshError || undefined,
+    };
+  }
+  if (acc.expired) {
+    return {
+      cls: 'dsm-codearts-badge dsm-codearts-badge-amber',
+      text: '● 已过期',
+      title: acc.lastRefreshError || undefined,
+    };
+  }
+  return {
+    cls: 'dsm-codearts-badge dsm-codearts-badge-green',
+    text: '● 正常',
+  };
+}
+
 export function AccountPanel(props: {
   snapshot: CodeArtsSnapshot;
   apiFetch: <T = any>(path: string, init?: RequestInit) => Promise<T>;
@@ -24,6 +121,11 @@ export function AccountPanel(props: {
   const [busy, setBusy] = useState<string | undefined>();
   const [err, setErr] = useState<string | undefined>();
   const [notice, setNotice] = useState<string | undefined>();
+
+  const [openCreditsId, setOpenCreditsId] = useState<string | null>(null);
+  const [popoverPos, setPopoverPos] = useState<{ left: number; top: number } | null>(null);
+  const triggerRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const popoverRef = useRef<HTMLDivElement | null>(null);
 
   const [rawPaste, setRawPaste] = useState('');
   const [cookiePaste, setCookiePaste] = useState('');
@@ -52,10 +154,14 @@ export function AccountPanel(props: {
   };
 
   const activeAccount = snapshot.accounts.find(a => a.current) ?? snapshot.accounts[0];
-  const credits = snapshot.credits;
   const campaigns = snapshot.welfare?.campaigns ?? [];
   const summary = snapshot.creditsSummary;
   const keeper = snapshot.keeper;
+  const popoverAccount = openCreditsId ? snapshot.accounts.find(a => a.id === openCreditsId) : undefined;
+
+  useEffect(() => {
+    if (openCreditsId && !popoverAccount) setOpenCreditsId(null);
+  }, [openCreditsId, popoverAccount]);
 
   useEffect(() => {
     if (!keeper?.alive && keeper?.enabled && !keeper?.error) {
@@ -65,6 +171,56 @@ export function AccountPanel(props: {
       }).then(snap => onUpdate(snap)).catch(() => {});
     }
   }, [keeper?.enabled, keeper?.alive]);
+
+  useEffect(() => {
+    if (!openCreditsId) return;
+    const onDown = (e: PointerEvent) => {
+      const target = e.target;
+      if (!(target instanceof Node)) return;
+      if (popoverRef.current?.contains(target)) return;
+      for (const btn of triggerRefs.current.values()) {
+        if (btn.contains(target)) return;
+      }
+      setOpenCreditsId(null);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenCreditsId(null);
+    };
+    document.addEventListener('pointerdown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [openCreditsId]);
+
+  useLayoutEffect(() => {
+    if (!openCreditsId) {
+      setPopoverPos(null);
+      return;
+    }
+    const place = () => {
+      const anchor = triggerRefs.current.get(openCreditsId);
+      const pop = popoverRef.current;
+      if (!anchor) return;
+      const r = anchor.getBoundingClientRect();
+      const w = pop?.offsetWidth ?? 312;
+      const h = pop?.offsetHeight ?? 260;
+      const left = Math.min(Math.max(r.right - w, 12), window.innerWidth - w - 12);
+      const fitsBelow = r.bottom + 6 + h <= window.innerHeight - 12;
+      const top = fitsBelow
+        ? r.bottom + 6
+        : Math.max(12, r.top - 6 - h);
+      setPopoverPos({ left, top });
+    };
+    place();
+    window.addEventListener('resize', place);
+    window.addEventListener('scroll', place, true);
+    return () => {
+      window.removeEventListener('resize', place);
+      window.removeEventListener('scroll', place, true);
+    };
+  }, [openCreditsId, popoverAccount?.credits?.available]);
 
   const claimAll = async () => {
     await runAction('claimAll', async () => {
@@ -78,64 +234,12 @@ export function AccountPanel(props: {
     });
   };
 
-  const summaryCard = summary && summary.accountCount > 0 ? (
-    <div className="dsm-codearts-pool-card">
-      <div className="dsm-codearts-pool-card-head">
-        <span className="dsm-codearts-pool-card-name">全部账号合计（{summary.loadedCount}/{summary.accountCount} 已加载）</span>
-        <span className="dsm-codearts-pool-card-val">{summary.totalAvailable.toLocaleString()}</span>
-      </div>
-      <div className="dsm-codearts-row" style={{ gap: 6 }}>
-        {summary.totalQuota > 0 ? (
-          <span className="dsm-codearts-badge dsm-codearts-badge-gray">
-            额度 {summary.totalUsed.toLocaleString()} / {summary.totalQuota.toLocaleString()}
-          </span>
-        ) : null}
-        {summary.totalExpiring7d > 0 ? (
-          <span className="dsm-codearts-badge dsm-codearts-badge-amber">
-            7 天内到期 {summary.totalExpiring7d.toLocaleString()}
-          </span>
-        ) : null}
-        {summary.nearestExpireAt ? (
-          <span className="dsm-codearts-badge dsm-codearts-badge-gray">
-            最近到期 {formatExpire(summary.nearestExpireAt)}
-          </span>
-        ) : null}
-      </div>
-    </div>
-  ) : null;
-
-  const keeperRow = keeper ? (
-    <div className="dsm-codearts-row">
-      <span className="dsm-codearts-sub">续期守护：</span>
-      {keeper.enabled ? (
-        keeper.alive ? (
-          <span className="dsm-codearts-badge dsm-codearts-badge-green">
-            运行中{keeper.pid ? ' (pid ' + keeper.pid + ')' : ''}{keeper.lastBeatAt ? ' · 心跳 ' + formatExpire(keeper.lastBeatAt) : ''}
-          </span>
-        ) : (
-          <span className="dsm-codearts-badge dsm-codearts-badge-amber">已启用，进程未在运行</span>
-        )
-      ) : (
-        <span className="dsm-codearts-badge dsm-codearts-badge-gray">未启用（仅宿主运行时巡检）</span>
-      )}
-      {keeper.error ? <span className="dsm-codearts-badge dsm-codearts-badge-red">{keeper.error}</span> : null}
-      <button
-        type="button"
-        className="dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm"
-        disabled={!!busy}
-        onClick={() => runAction('keeperToggle', async () => {
-          const res = await apiFetch<{ ok: boolean; snapshot: CodeArtsSnapshot }>('/keeper/toggle', {
-            method: 'POST',
-            body: JSON.stringify({ enabled: !(keeper.enabled === true) }),
-          });
-          onUpdate(res.snapshot);
-          return '守护进程已' + (keeper.enabled ? '停止' : '启动');
-        })}
-      >
-        {keeper.enabled ? '停止守护' : '启动守护'}
-      </button>
-    </div>
-  ) : null;
+  const totalAvailable = summary
+    ? summary.totalAvailable
+    : snapshot.accounts.reduce((acc, a) => acc + (a.credits?.available ?? 0), 0);
+  const totalExpiring7d = summary
+    ? summary.totalExpiring7d
+    : snapshot.accounts.reduce((acc, a) => acc + (a.credits?.expiring7dAmount ?? 0), 0);
 
   return (
     <div className="dsm-codearts-panel-stack">
@@ -144,170 +248,245 @@ export function AccountPanel(props: {
 
       <section className="dsm-codearts-section">
         <div className="dsm-codearts-section-head">
-          <h4 className="dsm-codearts-section-title">剩余积分</h4>
-          <button
-            type="button"
-            className="dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm"
-            disabled={!!busy}
-            onClick={() => runAction('refresh', async () => {
-              const snap = await apiFetch<CodeArtsSnapshot>('/snapshot?detail=1&refresh=1');
-              onUpdate(snap);
-              return '已刷新 CodeArts 状态与积分';
-            })}
-          >
-            {busy === 'refresh' ? '刷新中…' : '刷新状态'}
-          </button>
-        </div>
-
-        {summaryCard}
-        {keeperRow}
-
-        {credits ? (
-          <>
-            <div className="dsm-codearts-credits-hero">
-              <span className="dsm-codearts-credits-num">{credits.available.toLocaleString()}</span>
-              <span className="dsm-codearts-sub">{credits.availableView || '积分'}</span>
-              {credits.expiring7dAmount ? (
-                <span className="dsm-codearts-badge dsm-codearts-badge-amber">
-                  7 天内到期 {credits.expiring7dAmount.toLocaleString()}
+          <div className="dsm-codearts-acc-summary">
+            <h4 className="dsm-codearts-section-title">账号与积分</h4>
+            {snapshot.accounts.length > 0 ? (
+              <>
+                <span>{snapshot.accounts.length} 个账号</span>
+                <span>
+                  可用合计 <span className="dsm-codearts-acc-total">{formatNum(totalAvailable)}</span>
                 </span>
-              ) : null}
-              {credits.nearestExpireAt ? (
-                <span className="dsm-codearts-badge dsm-codearts-badge-gray">
-                  最近到期 {formatExpire(credits.nearestExpireAt)}
-                </span>
-              ) : null}
-              {credits.planName ? (
-                <span className="dsm-codearts-badge dsm-codearts-badge-blue">
-                  套餐 {credits.planName}
-                </span>
-              ) : null}
-              {credits.planStatus && credits.planStatus !== 'active' && credits.planStatus !== 'unknown' ? (
-                <span className={'dsm-codearts-badge ' + (credits.planStatus === 'frozen' ? 'dsm-codearts-badge-amber' : 'dsm-codearts-badge-red')}>
-                  {credits.planStatus === 'frozen' ? '套餐已冻结' : '套餐已失效'}
-                </span>
-              ) : null}
-            </div>
-
-            {Number.isFinite(credits.usagePercent) && credits.usagePercent != null ? (
-              <div className="dsm-codearts-pool-card">
-                <div className="dsm-codearts-pool-card-head">
-                  <span className="dsm-codearts-pool-card-name">套餐用量</span>
-                  <span className="dsm-codearts-pool-card-val">
-                    {(credits.usedCredit ?? 0).toLocaleString()} / {(credits.totalCredit ?? 0).toLocaleString()}（{Math.round(credits.usagePercent)}%）
+                {totalExpiring7d > 0 ? (
+                  <span className="dsm-codearts-badge dsm-codearts-badge-amber">
+                    即将过期 {formatNum(totalExpiring7d)}
                   </span>
-                </div>
-                <div style={{ height: 6, borderRadius: 3, background: 'rgba(128,128,128,0.25)', overflow: 'hidden' }}>
-                  <div style={{
-                    height: '100%',
-                    width: Math.max(0, Math.min(100, credits.usagePercent)) + '%',
-                    background: credits.usagePercent >= 90 ? '#e5484d' : credits.usagePercent >= 70 ? '#f5a623' : '#30a46c',
-                  }} />
-                </div>
-                {credits.resetDate ? (
-                  <span className="dsm-codearts-pool-card-sub">重置日：{credits.resetDate}</span>
                 ) : null}
-              </div>
+              </>
             ) : null}
-
-            {credits.credits.length > 0 ? (
-              <div className="dsm-codearts-pool-cards">
-                {credits.credits.map((row, idx) => (
-                  <div key={row.name + '-' + idx} className="dsm-codearts-pool-card">
-                    <div className="dsm-codearts-pool-card-head">
-                      <span className="dsm-codearts-pool-card-name">{row.name}</span>
-                      <span className="dsm-codearts-pool-card-val">
-                        {row.remain.toLocaleString()} {row.total > row.remain ? '/ ' + row.total.toLocaleString() : row.unit}
-                      </span>
-                    </div>
-                    {row.total > 0 && Number.isFinite(row.percent) ? (
-                      <div style={{ height: 4, borderRadius: 2, background: 'rgba(128,128,128,0.25)', overflow: 'hidden', marginTop: 4 }}>
-                        <div style={{
-                          height: '100%',
-                          width: Math.max(0, Math.min(100, row.percent ?? 0)) + '%',
-                          background: (row.percent ?? 0) >= 90 ? '#e5484d' : (row.percent ?? 0) >= 70 ? '#f5a623' : '#30a46c',
-                        }} />
-                      </div>
-                    ) : null}
-                    <span className="dsm-codearts-pool-card-sub">
-                      到期时刻：{formatExpire(row.expireAt)}
-                      {row.used > 0 ? ' · 已用 ' + row.used.toLocaleString() : ''}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            ) : null}
-
-            {credits.wallets.length > 0 ? (
-              <div className="dsm-codearts-row">
-                {credits.wallets.map((w, i) => (
-                  <span key={w.name + '-' + i} className="dsm-codearts-badge dsm-codearts-badge-gray">
-                    {w.label}：{w.remain.toLocaleString()}{w.total ? ' / ' + w.total.toLocaleString() : ''} {w.unit || ''}
-                  </span>
-                ))}
-              </div>
-            ) : null}
-          </>
-        ) : (
-          <p className="dsm-codearts-sub">
-            {snapshot.creditsError || '暂无积分读数，请先在下方导入或添加 CodeArts 账号'}
-          </p>
-        )}
-
-        {snapshot.accounts.length > 0 ? (
+          </div>
           <div className="dsm-codearts-row">
-            <span className="dsm-codearts-sub">当前账号：</span>
-            <select
-              className="dsm-codearts-select"
-              value={snapshot.activeAccountId || ''}
-              disabled={!!busy}
-              onChange={e => runAction('select', async () => {
-                const res = await apiFetch<{ snapshot: CodeArtsSnapshot }>('/accounts/select', {
-                  method: 'POST',
-                  body: JSON.stringify({ id: e.target.value }),
-                });
-                onUpdate(res.snapshot);
-                return '已切换当前账号';
-              })}
-            >
-              {snapshot.accounts.map(acc => (
-                <option key={acc.id} value={acc.id}>
-                  {acc.label} (AK ···{acc.accessKeyTail}) {acc.expired ? '[已过期]' : ''}
-                </option>
-              ))}
-            </select>
+            {keeper ? (
+              <>
+                <span className={keeper.enabled ? (keeper.alive ? 'dsm-codearts-badge dsm-codearts-badge-green' : 'dsm-codearts-badge dsm-codearts-badge-amber') : 'dsm-codearts-badge dsm-codearts-badge-gray'}>
+                  {keeper.enabled ? (keeper.alive ? '守护中' : '守护未运行') : '守护未开'}
+                </span>
+                <button
+                  type="button"
+                  className="dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm"
+                  disabled={!!busy}
+                  onClick={() => runAction('keeperToggle', async () => {
+                    const res = await apiFetch<{ ok: boolean; snapshot: CodeArtsSnapshot }>('/keeper/toggle', {
+                      method: 'POST',
+                      body: JSON.stringify({ enabled: !(keeper.enabled === true) }),
+                    });
+                    onUpdate(res.snapshot);
+                    return '守护进程已' + (keeper.enabled ? '停止' : '启动');
+                  })}
+                >
+                  {keeper.enabled ? '停止守护' : '启动守护'}
+                </button>
+              </>
+            ) : null}
             <button
               type="button"
               className="dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm"
-              disabled={!!busy || !activeAccount}
-              onClick={() => runAction('credRefresh', async () => {
-                const res = await apiFetch<{ snapshot: CodeArtsSnapshot }>('/credential/refresh', {
-                  method: 'POST',
-                  body: JSON.stringify({}),
-                });
-                onUpdate(res.snapshot);
-                return '已向宿主请求续期凭据';
+              disabled={!!busy}
+              onClick={() => runAction('refresh', async () => {
+                const snap = await apiFetch<CodeArtsSnapshot>('/snapshot?detail=1&refresh=1');
+                onUpdate(snap);
+                return '已刷新 CodeArts 状态与积分';
               })}
             >
-              {busy === 'credRefresh' ? '续期中…' : '续期令牌'}
-            </button>
-            <button
-              type="button"
-              className="dsm-codearts-btn dsm-codearts-btn-danger dsm-codearts-btn-sm"
-              disabled={!!busy || !activeAccount}
-              onClick={() => runAction('remove', async () => {
-                const res = await apiFetch<{ snapshot: CodeArtsSnapshot }>('/accounts/remove', {
-                  method: 'POST',
-                  body: JSON.stringify({ id: activeAccount?.id }),
-                });
-                onUpdate(res.snapshot);
-                return '已移除账号';
-              })}
-            >
-              移除账号
+              {busy === 'refresh' ? '刷新中…' : '刷新状态'}
             </button>
           </div>
-        ) : null}
+        </div>
+
+        {snapshot.accounts.length > 0 ? (
+          <div className="dsm-codearts-acc-list">
+            {snapshot.accounts.map((acc, idx) => {
+              const st = accountStatusBadge(acc);
+              const accCredits = acc.credits ?? (acc.current ? snapshot.credits : undefined);
+              const accCreditsErr = acc.creditsError ?? (acc.current ? snapshot.creditsError : undefined);
+              const isPopOpen = openCreditsId === acc.id;
+              return (
+                <div
+                  key={acc.id}
+                  className={acc.current ? 'dsm-codearts-acc-row dsm-codearts-acc-row-active' : 'dsm-codearts-acc-row'}
+                >
+                  <div className="dsm-codearts-acc-left">
+                    <span className="dsm-codearts-acc-idx">#{idx + 1}</span>
+                    <button
+                      type="button"
+                      className="dsm-codearts-acc-pick"
+                      disabled={!!busy || acc.current}
+                      title={acc.current ? '当前主用账号' : '点击设为主用账号'}
+                      onClick={() => runAction('select-' + acc.id, async () => {
+                        const res = await apiFetch<{ snapshot: CodeArtsSnapshot }>('/accounts/select', {
+                          method: 'POST',
+                          body: JSON.stringify({ id: acc.id }),
+                        });
+                        onUpdate(res.snapshot);
+                        return '已设为主用账号：' + acc.label;
+                      })}
+                    >
+                      <span
+                        className="dsm-codearts-dot"
+                        style={{ background: acc.current ? 'var(--dsw-alias-state-success-primary,#22a06b)' : 'var(--dsw-alias-label-dimmed,#71717a)' }}
+                      />
+                      <span>{acc.label}</span>
+                    </button>
+                    <span className="dsm-codearts-code">AK ···{acc.accessKeyTail}</span>
+                    {acc.current ? (
+                      <span className="dsm-codearts-badge dsm-codearts-badge-blue">当前</span>
+                    ) : null}
+                    <span className={st.cls} title={st.title}>{st.text}</span>
+                    <span className="dsm-codearts-acc-ttl" title={acc.expiresAt ? '过期时间：' + formatExpire(acc.expiresAt) : undefined}>
+                      Access {formatRelativeTtl(acc.expiresAt)}
+                    </span>
+                  </div>
+
+                  <div className="dsm-codearts-acc-right">
+                    {accCredits?.planName ? (
+                      <span className="dsm-codearts-badge dsm-codearts-badge-gray">{accCredits.planName}</span>
+                    ) : null}
+                    {accCredits?.planStatus && accCredits.planStatus !== 'active' && accCredits.planStatus !== 'unknown' ? (
+                      <span className={'dsm-codearts-badge ' + (accCredits.planStatus === 'frozen' ? 'dsm-codearts-badge-amber' : 'dsm-codearts-badge-red')}>
+                        {accCredits.planStatus === 'frozen' ? '已冻结' : '已失效'}
+                      </span>
+                    ) : null}
+                    {accCredits?.resetDate ? (
+                      <span className="dsm-codearts-acc-ttl">重置 {accCredits.resetDate}</span>
+                    ) : null}
+
+                    {accCredits ? (
+                      <button
+                        type="button"
+                        ref={el => {
+                          if (el) triggerRefs.current.set(acc.id, el);
+                          else triggerRefs.current.delete(acc.id);
+                        }}
+                        className="dsm-codearts-credits-trigger"
+                        aria-haspopup="dialog"
+                        aria-expanded={isPopOpen}
+                        onClick={() => setOpenCreditsId(isPopOpen ? null : acc.id)}
+                      >
+                        <span>可用 {formatNum(accCredits.available)} 积分</span>
+                        <span aria-hidden="true">{isPopOpen ? '▴' : '▾'}</span>
+                      </button>
+                    ) : (
+                      <span className="dsm-codearts-acc-ttl" title={accCreditsErr || undefined}>
+                        {accCreditsErr ? '积分读取失败' : '暂无积分'}
+                      </span>
+                    )}
+
+                    <button
+                      type="button"
+                      className="dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm"
+                      disabled={!!busy}
+                      onClick={() => runAction('credRefresh-' + acc.id, async () => {
+                        const res = await apiFetch<{ snapshot: CodeArtsSnapshot }>('/credential/refresh', {
+                          method: 'POST',
+                          body: JSON.stringify({ accountId: acc.id }),
+                        });
+                        onUpdate(res.snapshot);
+                        return '已续期账号：' + acc.label;
+                      })}
+                    >
+                      {busy === 'credRefresh-' + acc.id ? '续期中…' : '续期'}
+                    </button>
+                    <button
+                      type="button"
+                      className="dsm-codearts-btn dsm-codearts-btn-danger dsm-codearts-btn-sm"
+                      disabled={!!busy}
+                      onClick={() => runAction('remove-' + acc.id, async () => {
+                        const res = await apiFetch<{ snapshot: CodeArtsSnapshot }>('/accounts/remove', {
+                          method: 'POST',
+                          body: JSON.stringify({ id: acc.id }),
+                        });
+                        onUpdate(res.snapshot);
+                        return '已移除账号：' + acc.label;
+                      })}
+                    >
+                      移除
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <p className="dsm-codearts-sub">
+            {snapshot.creditsError || '暂无账号与积分读数，请先在下方导入或添加 CodeArts 账号'}
+          </p>
+        )}
+
+        {popoverAccount && (popoverAccount.credits || (popoverAccount.current && snapshot.credits)) && createPortal(
+          (() => {
+            const popCredits = (popoverAccount.credits ?? snapshot.credits)!;
+            const bars = buildWalletBars(popCredits);
+            return (
+              <div
+                ref={popoverRef}
+                className="dsm-codearts-credits-popover"
+                style={popoverPos ?? { visibility: 'hidden', left: 0, top: 0 }}
+                role="dialog"
+                aria-label={popoverAccount.label + ' 积分详情'}
+              >
+                <div className="dsm-codearts-pop-total">
+                  <span className="dsm-codearts-pop-total-label">总积分</span>
+                  <span className="dsm-codearts-pop-total-val">{formatNum(popCredits.available)} 积分</span>
+                </div>
+
+                <div className="dsm-codearts-pop-sec">积分</div>
+                <div className="dsm-codearts-pop-rows">
+                  {bars.map(item => {
+                    const hasTotal = typeof item.total === 'number' && item.total > 0;
+                    const pct = hasTotal
+                      ? Math.min(100, Math.max(0, (item.remain / item.total!) * 100))
+                      : 0;
+                    const barColor = pct <= 5 && hasTotal
+                      ? '#e5484d'
+                      : pct <= 20 && hasTotal
+                        ? '#f5a623'
+                        : '#22a06b';
+                    return (
+                      <div key={item.key} className="dsm-codearts-pop-row">
+                        <div className="dsm-codearts-pop-row-head">
+                          <span className="dsm-codearts-pop-row-name">{item.label}</span>
+                          <span className={item.remain > 0 ? 'dsm-codearts-pop-row-val' : 'dsm-codearts-pop-row-zero'}>
+                            剩 {formatNum(item.remain)}{hasTotal ? ' / ' + formatNum(item.total) : ''}
+                          </span>
+                        </div>
+                        <div className="dsm-codearts-pop-bar">
+                          <div
+                            className="dsm-codearts-pop-bar-fill"
+                            style={{ width: pct + '%', background: barColor }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {(popCredits.expiring7dAmount || popCredits.resetDate || popCredits.planName) ? (
+                  <div className="dsm-codearts-pop-foot">
+                    <span>
+                      {popCredits.planName || '账号积分'}
+                      {popCredits.resetDate ? ' · 重置 ' + popCredits.resetDate : ''}
+                    </span>
+                    {popCredits.expiring7dAmount ? (
+                      <span style={{ color: 'var(--dsw-alias-state-warn-primary,#f59e0b)' }}>
+                        7日到期 {formatNum(popCredits.expiring7dAmount)}（{formatExpire(popCredits.nearestExpireAt)}）
+                      </span>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+            );
+          })(),
+          document.body,
+        )}
       </section>
 
       <section className="dsm-codearts-section">

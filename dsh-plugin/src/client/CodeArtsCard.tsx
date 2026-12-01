@@ -73,6 +73,15 @@ function mergeSnapshots(prev: CodeArtsSnapshot | undefined, next: CodeArtsSnapsh
   if (!next.models?.length && prev.models?.length) merged.models = prev.models;
   if (!next.visibleModelIds?.length && prev.visibleModelIds?.length) merged.visibleModelIds = prev.visibleModelIds;
   if (!next.credits && prev.credits) merged.credits = prev.credits;
+  if (!next.creditsSummary && prev.creditsSummary) merged.creditsSummary = prev.creditsSummary;
+  if (Array.isArray(next.accounts) && Array.isArray(prev.accounts)) {
+    const prevById = new Map(prev.accounts.map(a => [a.id, a]));
+    merged.accounts = next.accounts.map(acc => {
+      if (acc.credits) return acc;
+      const old = prevById.get(acc.id);
+      return old?.credits ? { ...acc, credits: old.credits } : acc;
+    });
+  }
   const nextCampaigns = next.welfare?.campaigns ?? [];
   if (!nextCampaigns.length && (prev.welfare?.campaigns?.length ?? 0) > 0) {
     merged.welfare = { ...next.welfare, campaigns: prev.welfare!.campaigns };

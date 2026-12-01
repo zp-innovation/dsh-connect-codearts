@@ -342,4 +342,11 @@ assert.equal(Object.fromEntries(dupSigned).Authorization, Object.fromEntries(sin
   }
 }
 
+// Regression: compact all-accounts list (no <select>) and credits popover
+assert.doesNotMatch(accountPanelSrc, /<select[\s>]/);
+assert.match(accountPanelSrc, /createPortal/);
+for (const label of ['总积分', '积分', '套餐积分', '基础包积分', '按需付费积分', '赠送积分']) {
+  assert.ok(accountPanelSrc.includes(label), 'missing popover label: ' + label);
+}
+
 console.log('dsh-connect-codearts static and behavioral checks passed');

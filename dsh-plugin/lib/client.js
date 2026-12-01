@@ -66,6 +66,7 @@ var import_react4 = require("react");
 
 // src/client/AccountPanel.tsx
 var import_react = require("react");
+var import_react_dom = require("react-dom");
 var import_jsx_runtime = require("react/jsx-runtime");
 function formatExpire(ms) {
   if (!ms || !Number.isFinite(ms)) return "\u968F\u8BA2\u9605\u5468\u671F";
@@ -80,11 +81,96 @@ function formatExpire(ms) {
     return String(ms);
   }
 }
+function formatNum(n) {
+  if (typeof n !== "number" || !Number.isFinite(n)) return "0";
+  const rounded = Math.round(n * 100) / 100;
+  return rounded.toLocaleString();
+}
+function formatRelativeTtl(expiresAt) {
+  if (!expiresAt || !Number.isFinite(expiresAt)) return "\u672A\u77E5";
+  const diffMs = expiresAt - Date.now();
+  if (diffMs <= 0) return "\u5DF2\u8FC7\u671F";
+  const mins = Math.round(diffMs / 6e4);
+  if (mins < 60) return mins + " \u5206\u949F\u540E";
+  const hours = diffMs / 36e5;
+  if (hours < 24) return Math.round(hours * 10) / 10 + " \u5C0F\u65F6\u540E";
+  const days = Math.round(hours / 24);
+  return days + " \u5929\u540E";
+}
+function buildWalletBars(credits) {
+  const walletMap = new Map(credits.wallets.map((w) => [w.name, w]));
+  const rowMap = new Map(credits.credits.map((r) => [r.name, r]));
+  const pkg = walletMap.get("usageTotalPackageCredit");
+  const basic = walletMap.get("usageBasicPackageCredit");
+  const onDemand = walletMap.get("usageOnDemandPackageCredit");
+  const bonus = walletMap.get("usageBonusPackageCredit");
+  const basicRow = rowMap.get("\u57FA\u7840\u5305\u79EF\u5206");
+  const bonusRow = rowMap.get("\u8D60\u9001\u79EF\u5206");
+  const pkgRemain = pkg?.remain ?? Math.max(0, (credits.totalCredit ?? 0) - (credits.usedCredit ?? 0));
+  const pkgTotal = pkg?.total ?? credits.totalCredit;
+  return [
+    {
+      key: "usageTotalPackageCredit",
+      label: "\u5957\u9910\u79EF\u5206",
+      remain: pkgRemain,
+      total: pkgTotal
+    },
+    {
+      key: "usageBasicPackageCredit",
+      label: "\u57FA\u7840\u5305\u79EF\u5206",
+      remain: basic?.remain ?? basicRow?.remain ?? 0,
+      total: basic?.total ?? basicRow?.total
+    },
+    {
+      key: "usageOnDemandPackageCredit",
+      label: "\u6309\u9700\u4ED8\u8D39\u79EF\u5206",
+      remain: onDemand?.remain ?? 0,
+      total: onDemand?.total
+    },
+    {
+      key: "usageBonusPackageCredit",
+      label: "\u8D60\u9001\u79EF\u5206",
+      remain: bonus?.remain ?? bonusRow?.remain ?? 0,
+      total: bonus?.total ?? bonusRow?.total
+    }
+  ];
+}
+function accountStatusBadge(acc) {
+  if (acc.needsRelogin) {
+    return {
+      cls: "dsm-codearts-badge dsm-codearts-badge-red",
+      text: "\u25CF \u9700\u91CD\u767B",
+      title: acc.needsReloginReason || acc.lastRefreshError || void 0
+    };
+  }
+  if (acc.refreshCooldownUntil && acc.refreshCooldownUntil > Date.now()) {
+    return {
+      cls: "dsm-codearts-badge dsm-codearts-badge-amber",
+      text: "\u25CF \u51B7\u5374\u4E2D",
+      title: acc.lastRefreshError || void 0
+    };
+  }
+  if (acc.expired) {
+    return {
+      cls: "dsm-codearts-badge dsm-codearts-badge-amber",
+      text: "\u25CF \u5DF2\u8FC7\u671F",
+      title: acc.lastRefreshError || void 0
+    };
+  }
+  return {
+    cls: "dsm-codearts-badge dsm-codearts-badge-green",
+    text: "\u25CF \u6B63\u5E38"
+  };
+}
 function AccountPanel(props) {
   const { snapshot, apiFetch: apiFetch2, onUpdate } = props;
   const [busy, setBusy] = (0, import_react.useState)();
   const [err, setErr] = (0, import_react.useState)();
   const [notice, setNotice] = (0, import_react.useState)();
+  const [openCreditsId, setOpenCreditsId] = (0, import_react.useState)(null);
+  const [popoverPos, setPopoverPos] = (0, import_react.useState)(null);
+  const triggerRefs = (0, import_react.useRef)(/* @__PURE__ */ new Map());
+  const popoverRef = (0, import_react.useRef)(null);
   const [rawPaste, setRawPaste] = (0, import_react.useState)("");
   const [cookiePaste, setCookiePaste] = (0, import_react.useState)("");
   const [oauthState, setOauthState] = (0, import_react.useState)("");
@@ -110,10 +196,13 @@ function AccountPanel(props) {
     }
   };
   const activeAccount = snapshot.accounts.find((a) => a.current) ?? snapshot.accounts[0];
-  const credits = snapshot.credits;
   const campaigns = snapshot.welfare?.campaigns ?? [];
   const summary = snapshot.creditsSummary;
   const keeper = snapshot.keeper;
+  const popoverAccount = openCreditsId ? snapshot.accounts.find((a) => a.id === openCreditsId) : void 0;
+  (0, import_react.useEffect)(() => {
+    if (openCreditsId && !popoverAccount) setOpenCreditsId(null);
+  }, [openCreditsId, popoverAccount]);
   (0, import_react.useEffect)(() => {
     if (!keeper?.alive && keeper?.enabled && !keeper?.error) {
       apiFetch2("/keeper/toggle", {
@@ -123,6 +212,52 @@ function AccountPanel(props) {
       });
     }
   }, [keeper?.enabled, keeper?.alive]);
+  (0, import_react.useEffect)(() => {
+    if (!openCreditsId) return;
+    const onDown = (e) => {
+      const target = e.target;
+      if (!(target instanceof Node)) return;
+      if (popoverRef.current?.contains(target)) return;
+      for (const btn of triggerRefs.current.values()) {
+        if (btn.contains(target)) return;
+      }
+      setOpenCreditsId(null);
+    };
+    const onKey = (e) => {
+      if (e.key === "Escape") setOpenCreditsId(null);
+    };
+    document.addEventListener("pointerdown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [openCreditsId]);
+  (0, import_react.useLayoutEffect)(() => {
+    if (!openCreditsId) {
+      setPopoverPos(null);
+      return;
+    }
+    const place = () => {
+      const anchor = triggerRefs.current.get(openCreditsId);
+      const pop = popoverRef.current;
+      if (!anchor) return;
+      const r = anchor.getBoundingClientRect();
+      const w = pop?.offsetWidth ?? 312;
+      const h = pop?.offsetHeight ?? 260;
+      const left = Math.min(Math.max(r.right - w, 12), window.innerWidth - w - 12);
+      const fitsBelow = r.bottom + 6 + h <= window.innerHeight - 12;
+      const top = fitsBelow ? r.bottom + 6 : Math.max(12, r.top - 6 - h);
+      setPopoverPos({ left, top });
+    };
+    place();
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => {
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+    };
+  }, [openCreditsId, popoverAccount?.credits?.available]);
   const claimAll = async () => {
     await runAction("claimAll", async () => {
       const res = await apiFetch2("/welfare/claim-all", {
@@ -134,212 +269,251 @@ function AccountPanel(props) {
       return "\u6279\u91CF\u9886\u53D6\u5B8C\u6210\uFF1A" + ok + "/" + (res.outcomes || []).length + " \u6210\u529F";
     });
   };
-  const summaryCard = summary && summary.accountCount > 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-pool-card", children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-pool-card-head", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsm-codearts-pool-card-name", children: [
-        "\u5168\u90E8\u8D26\u53F7\u5408\u8BA1\uFF08",
-        summary.loadedCount,
-        "/",
-        summary.accountCount,
-        " \u5DF2\u52A0\u8F7D\uFF09"
-      ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsm-codearts-pool-card-val", children: summary.totalAvailable.toLocaleString() })
-    ] }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-row", style: { gap: 6 }, children: [
-      summary.totalQuota > 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsm-codearts-badge dsm-codearts-badge-gray", children: [
-        "\u989D\u5EA6 ",
-        summary.totalUsed.toLocaleString(),
-        " / ",
-        summary.totalQuota.toLocaleString()
-      ] }) : null,
-      summary.totalExpiring7d > 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsm-codearts-badge dsm-codearts-badge-amber", children: [
-        "7 \u5929\u5185\u5230\u671F ",
-        summary.totalExpiring7d.toLocaleString()
-      ] }) : null,
-      summary.nearestExpireAt ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsm-codearts-badge dsm-codearts-badge-gray", children: [
-        "\u6700\u8FD1\u5230\u671F ",
-        formatExpire(summary.nearestExpireAt)
-      ] }) : null
-    ] })
-  ] }) : null;
-  const keeperRow = keeper ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-row", children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsm-codearts-sub", children: "\u7EED\u671F\u5B88\u62A4\uFF1A" }),
-    keeper.enabled ? keeper.alive ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsm-codearts-badge dsm-codearts-badge-green", children: [
-      "\u8FD0\u884C\u4E2D",
-      keeper.pid ? " (pid " + keeper.pid + ")" : "",
-      keeper.lastBeatAt ? " \xB7 \u5FC3\u8DF3 " + formatExpire(keeper.lastBeatAt) : ""
-    ] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsm-codearts-badge dsm-codearts-badge-amber", children: "\u5DF2\u542F\u7528\uFF0C\u8FDB\u7A0B\u672A\u5728\u8FD0\u884C" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsm-codearts-badge dsm-codearts-badge-gray", children: "\u672A\u542F\u7528\uFF08\u4EC5\u5BBF\u4E3B\u8FD0\u884C\u65F6\u5DE1\u68C0\uFF09" }),
-    keeper.error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsm-codearts-badge dsm-codearts-badge-red", children: keeper.error }) : null,
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
-      "button",
-      {
-        type: "button",
-        className: "dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm",
-        disabled: !!busy,
-        onClick: () => runAction("keeperToggle", async () => {
-          const res = await apiFetch2("/keeper/toggle", {
-            method: "POST",
-            body: JSON.stringify({ enabled: !(keeper.enabled === true) })
-          });
-          onUpdate(res.snapshot);
-          return "\u5B88\u62A4\u8FDB\u7A0B\u5DF2" + (keeper.enabled ? "\u505C\u6B62" : "\u542F\u52A8");
-        }),
-        children: keeper.enabled ? "\u505C\u6B62\u5B88\u62A4" : "\u542F\u52A8\u5B88\u62A4"
-      }
-    )
-  ] }) : null;
+  const totalAvailable = summary ? summary.totalAvailable : snapshot.accounts.reduce((acc, a) => acc + (a.credits?.available ?? 0), 0);
+  const totalExpiring7d = summary ? summary.totalExpiring7d : snapshot.accounts.reduce((acc, a) => acc + (a.credits?.expiring7dAmount ?? 0), 0);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-panel-stack", children: [
     err ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsm-codearts-error", role: "alert", children: err }) : null,
     notice ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsm-codearts-ok-banner", children: notice }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "dsm-codearts-section", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-section-head", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h4", { className: "dsm-codearts-section-title", children: "\u5269\u4F59\u79EF\u5206" }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
-          "button",
-          {
-            type: "button",
-            className: "dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm",
-            disabled: !!busy,
-            onClick: () => runAction("refresh", async () => {
-              const snap = await apiFetch2("/snapshot?detail=1&refresh=1");
-              onUpdate(snap);
-              return "\u5DF2\u5237\u65B0 CodeArts \u72B6\u6001\u4E0E\u79EF\u5206";
-            }),
-            children: busy === "refresh" ? "\u5237\u65B0\u4E2D\u2026" : "\u5237\u65B0\u72B6\u6001"
-          }
-        )
-      ] }),
-      summaryCard,
-      keeperRow,
-      credits ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-credits-hero", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsm-codearts-credits-num", children: credits.available.toLocaleString() }),
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsm-codearts-sub", children: credits.availableView || "\u79EF\u5206" }),
-          credits.expiring7dAmount ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsm-codearts-badge dsm-codearts-badge-amber", children: [
-            "7 \u5929\u5185\u5230\u671F ",
-            credits.expiring7dAmount.toLocaleString()
-          ] }) : null,
-          credits.nearestExpireAt ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsm-codearts-badge dsm-codearts-badge-gray", children: [
-            "\u6700\u8FD1\u5230\u671F ",
-            formatExpire(credits.nearestExpireAt)
-          ] }) : null,
-          credits.planName ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsm-codearts-badge dsm-codearts-badge-blue", children: [
-            "\u5957\u9910 ",
-            credits.planName
-          ] }) : null,
-          credits.planStatus && credits.planStatus !== "active" && credits.planStatus !== "unknown" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsm-codearts-badge " + (credits.planStatus === "frozen" ? "dsm-codearts-badge-amber" : "dsm-codearts-badge-red"), children: credits.planStatus === "frozen" ? "\u5957\u9910\u5DF2\u51BB\u7ED3" : "\u5957\u9910\u5DF2\u5931\u6548" }) : null
-        ] }),
-        Number.isFinite(credits.usagePercent) && credits.usagePercent != null ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-pool-card", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-pool-card-head", children: [
-            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsm-codearts-pool-card-name", children: "\u5957\u9910\u7528\u91CF" }),
-            /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsm-codearts-pool-card-val", children: [
-              (credits.usedCredit ?? 0).toLocaleString(),
-              " / ",
-              (credits.totalCredit ?? 0).toLocaleString(),
-              "\uFF08",
-              Math.round(credits.usagePercent),
-              "%\uFF09"
-            ] })
-          ] }),
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { style: { height: 6, borderRadius: 3, background: "rgba(128,128,128,0.25)", overflow: "hidden" }, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { style: {
-            height: "100%",
-            width: Math.max(0, Math.min(100, credits.usagePercent)) + "%",
-            background: credits.usagePercent >= 90 ? "#e5484d" : credits.usagePercent >= 70 ? "#f5a623" : "#30a46c"
-          } }) }),
-          credits.resetDate ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsm-codearts-pool-card-sub", children: [
-            "\u91CD\u7F6E\u65E5\uFF1A",
-            credits.resetDate
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-acc-summary", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h4", { className: "dsm-codearts-section-title", children: "\u8D26\u53F7\u4E0E\u79EF\u5206" }),
+          snapshot.accounts.length > 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+            /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+              snapshot.accounts.length,
+              " \u4E2A\u8D26\u53F7"
+            ] }),
+            /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+              "\u53EF\u7528\u5408\u8BA1 ",
+              /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsm-codearts-acc-total", children: formatNum(totalAvailable) })
+            ] }),
+            totalExpiring7d > 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsm-codearts-badge dsm-codearts-badge-amber", children: [
+              "\u5373\u5C06\u8FC7\u671F ",
+              formatNum(totalExpiring7d)
+            ] }) : null
           ] }) : null
-        ] }) : null,
-        credits.credits.length > 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "dsm-codearts-pool-cards", children: credits.credits.map((row, idx) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-pool-card", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-pool-card-head", children: [
-            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsm-codearts-pool-card-name", children: row.name }),
-            /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsm-codearts-pool-card-val", children: [
-              row.remain.toLocaleString(),
-              " ",
-              row.total > row.remain ? "/ " + row.total.toLocaleString() : row.unit
-            ] })
-          ] }),
-          row.total > 0 && Number.isFinite(row.percent) ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { style: { height: 4, borderRadius: 2, background: "rgba(128,128,128,0.25)", overflow: "hidden", marginTop: 4 }, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { style: {
-            height: "100%",
-            width: Math.max(0, Math.min(100, row.percent ?? 0)) + "%",
-            background: (row.percent ?? 0) >= 90 ? "#e5484d" : (row.percent ?? 0) >= 70 ? "#f5a623" : "#30a46c"
-          } }) }) : null,
-          /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsm-codearts-pool-card-sub", children: [
-            "\u5230\u671F\u65F6\u523B\uFF1A",
-            formatExpire(row.expireAt),
-            row.used > 0 ? " \xB7 \u5DF2\u7528 " + row.used.toLocaleString() : ""
-          ] })
-        ] }, row.name + "-" + idx)) }) : null,
-        credits.wallets.length > 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "dsm-codearts-row", children: credits.wallets.map((w, i) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsm-codearts-badge dsm-codearts-badge-gray", children: [
-          w.label,
-          "\uFF1A",
-          w.remain.toLocaleString(),
-          w.total ? " / " + w.total.toLocaleString() : "",
-          " ",
-          w.unit || ""
-        ] }, w.name + "-" + i)) }) : null
-      ] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsm-codearts-sub", children: snapshot.creditsError || "\u6682\u65E0\u79EF\u5206\u8BFB\u6570\uFF0C\u8BF7\u5148\u5728\u4E0B\u65B9\u5BFC\u5165\u6216\u6DFB\u52A0 CodeArts \u8D26\u53F7" }),
-      snapshot.accounts.length > 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-row", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsm-codearts-sub", children: "\u5F53\u524D\u8D26\u53F7\uFF1A" }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
-          "select",
+        ] }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-row", children: [
+          keeper ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: keeper.enabled ? keeper.alive ? "dsm-codearts-badge dsm-codearts-badge-green" : "dsm-codearts-badge dsm-codearts-badge-amber" : "dsm-codearts-badge dsm-codearts-badge-gray", children: keeper.enabled ? keeper.alive ? "\u5B88\u62A4\u4E2D" : "\u5B88\u62A4\u672A\u8FD0\u884C" : "\u5B88\u62A4\u672A\u5F00" }),
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+              "button",
+              {
+                type: "button",
+                className: "dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm",
+                disabled: !!busy,
+                onClick: () => runAction("keeperToggle", async () => {
+                  const res = await apiFetch2("/keeper/toggle", {
+                    method: "POST",
+                    body: JSON.stringify({ enabled: !(keeper.enabled === true) })
+                  });
+                  onUpdate(res.snapshot);
+                  return "\u5B88\u62A4\u8FDB\u7A0B\u5DF2" + (keeper.enabled ? "\u505C\u6B62" : "\u542F\u52A8");
+                }),
+                children: keeper.enabled ? "\u505C\u6B62\u5B88\u62A4" : "\u542F\u52A8\u5B88\u62A4"
+              }
+            )
+          ] }) : null,
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+            "button",
+            {
+              type: "button",
+              className: "dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm",
+              disabled: !!busy,
+              onClick: () => runAction("refresh", async () => {
+                const snap = await apiFetch2("/snapshot?detail=1&refresh=1");
+                onUpdate(snap);
+                return "\u5DF2\u5237\u65B0 CodeArts \u72B6\u6001\u4E0E\u79EF\u5206";
+              }),
+              children: busy === "refresh" ? "\u5237\u65B0\u4E2D\u2026" : "\u5237\u65B0\u72B6\u6001"
+            }
+          )
+        ] })
+      ] }),
+      snapshot.accounts.length > 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "dsm-codearts-acc-list", children: snapshot.accounts.map((acc, idx) => {
+        const st = accountStatusBadge(acc);
+        const accCredits = acc.credits ?? (acc.current ? snapshot.credits : void 0);
+        const accCreditsErr = acc.creditsError ?? (acc.current ? snapshot.creditsError : void 0);
+        const isPopOpen = openCreditsId === acc.id;
+        return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
+          "div",
           {
-            className: "dsm-codearts-select",
-            value: snapshot.activeAccountId || "",
-            disabled: !!busy,
-            onChange: (e) => runAction("select", async () => {
-              const res = await apiFetch2("/accounts/select", {
-                method: "POST",
-                body: JSON.stringify({ id: e.target.value })
-              });
-              onUpdate(res.snapshot);
-              return "\u5DF2\u5207\u6362\u5F53\u524D\u8D26\u53F7";
-            }),
-            children: snapshot.accounts.map((acc) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("option", { value: acc.id, children: [
-              acc.label,
-              " (AK \xB7\xB7\xB7",
-              acc.accessKeyTail,
-              ") ",
-              acc.expired ? "[\u5DF2\u8FC7\u671F]" : ""
-            ] }, acc.id))
-          }
-        ),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
-          "button",
-          {
-            type: "button",
-            className: "dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm",
-            disabled: !!busy || !activeAccount,
-            onClick: () => runAction("credRefresh", async () => {
-              const res = await apiFetch2("/credential/refresh", {
-                method: "POST",
-                body: JSON.stringify({})
-              });
-              onUpdate(res.snapshot);
-              return "\u5DF2\u5411\u5BBF\u4E3B\u8BF7\u6C42\u7EED\u671F\u51ED\u636E";
-            }),
-            children: busy === "credRefresh" ? "\u7EED\u671F\u4E2D\u2026" : "\u7EED\u671F\u4EE4\u724C"
-          }
-        ),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
-          "button",
-          {
-            type: "button",
-            className: "dsm-codearts-btn dsm-codearts-btn-danger dsm-codearts-btn-sm",
-            disabled: !!busy || !activeAccount,
-            onClick: () => runAction("remove", async () => {
-              const res = await apiFetch2("/accounts/remove", {
-                method: "POST",
-                body: JSON.stringify({ id: activeAccount?.id })
-              });
-              onUpdate(res.snapshot);
-              return "\u5DF2\u79FB\u9664\u8D26\u53F7";
-            }),
-            children: "\u79FB\u9664\u8D26\u53F7"
-          }
-        )
-      ] }) : null
+            className: acc.current ? "dsm-codearts-acc-row dsm-codearts-acc-row-active" : "dsm-codearts-acc-row",
+            children: [
+              /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-acc-left", children: [
+                /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsm-codearts-acc-idx", children: [
+                  "#",
+                  idx + 1
+                ] }),
+                /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
+                  "button",
+                  {
+                    type: "button",
+                    className: "dsm-codearts-acc-pick",
+                    disabled: !!busy || acc.current,
+                    title: acc.current ? "\u5F53\u524D\u4E3B\u7528\u8D26\u53F7" : "\u70B9\u51FB\u8BBE\u4E3A\u4E3B\u7528\u8D26\u53F7",
+                    onClick: () => runAction("select-" + acc.id, async () => {
+                      const res = await apiFetch2("/accounts/select", {
+                        method: "POST",
+                        body: JSON.stringify({ id: acc.id })
+                      });
+                      onUpdate(res.snapshot);
+                      return "\u5DF2\u8BBE\u4E3A\u4E3B\u7528\u8D26\u53F7\uFF1A" + acc.label;
+                    }),
+                    children: [
+                      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+                        "span",
+                        {
+                          className: "dsm-codearts-dot",
+                          style: { background: acc.current ? "var(--dsw-alias-state-success-primary,#22a06b)" : "var(--dsw-alias-label-dimmed,#71717a)" }
+                        }
+                      ),
+                      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: acc.label })
+                    ]
+                  }
+                ),
+                /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsm-codearts-code", children: [
+                  "AK \xB7\xB7\xB7",
+                  acc.accessKeyTail
+                ] }),
+                acc.current ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsm-codearts-badge dsm-codearts-badge-blue", children: "\u5F53\u524D" }) : null,
+                /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: st.cls, title: st.title, children: st.text }),
+                /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsm-codearts-acc-ttl", title: acc.expiresAt ? "\u8FC7\u671F\u65F6\u95F4\uFF1A" + formatExpire(acc.expiresAt) : void 0, children: [
+                  "Access ",
+                  formatRelativeTtl(acc.expiresAt)
+                ] })
+              ] }),
+              /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-acc-right", children: [
+                accCredits?.planName ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsm-codearts-badge dsm-codearts-badge-gray", children: accCredits.planName }) : null,
+                accCredits?.planStatus && accCredits.planStatus !== "active" && accCredits.planStatus !== "unknown" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsm-codearts-badge " + (accCredits.planStatus === "frozen" ? "dsm-codearts-badge-amber" : "dsm-codearts-badge-red"), children: accCredits.planStatus === "frozen" ? "\u5DF2\u51BB\u7ED3" : "\u5DF2\u5931\u6548" }) : null,
+                accCredits?.resetDate ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsm-codearts-acc-ttl", children: [
+                  "\u91CD\u7F6E ",
+                  accCredits.resetDate
+                ] }) : null,
+                accCredits ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
+                  "button",
+                  {
+                    type: "button",
+                    ref: (el) => {
+                      if (el) triggerRefs.current.set(acc.id, el);
+                      else triggerRefs.current.delete(acc.id);
+                    },
+                    className: "dsm-codearts-credits-trigger",
+                    "aria-haspopup": "dialog",
+                    "aria-expanded": isPopOpen,
+                    onClick: () => setOpenCreditsId(isPopOpen ? null : acc.id),
+                    children: [
+                      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+                        "\u53EF\u7528 ",
+                        formatNum(accCredits.available),
+                        " \u79EF\u5206"
+                      ] }),
+                      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { "aria-hidden": "true", children: isPopOpen ? "\u25B4" : "\u25BE" })
+                    ]
+                  }
+                ) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsm-codearts-acc-ttl", title: accCreditsErr || void 0, children: accCreditsErr ? "\u79EF\u5206\u8BFB\u53D6\u5931\u8D25" : "\u6682\u65E0\u79EF\u5206" }),
+                /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+                  "button",
+                  {
+                    type: "button",
+                    className: "dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm",
+                    disabled: !!busy,
+                    onClick: () => runAction("credRefresh-" + acc.id, async () => {
+                      const res = await apiFetch2("/credential/refresh", {
+                        method: "POST",
+                        body: JSON.stringify({ accountId: acc.id })
+                      });
+                      onUpdate(res.snapshot);
+                      return "\u5DF2\u7EED\u671F\u8D26\u53F7\uFF1A" + acc.label;
+                    }),
+                    children: busy === "credRefresh-" + acc.id ? "\u7EED\u671F\u4E2D\u2026" : "\u7EED\u671F"
+                  }
+                ),
+                /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+                  "button",
+                  {
+                    type: "button",
+                    className: "dsm-codearts-btn dsm-codearts-btn-danger dsm-codearts-btn-sm",
+                    disabled: !!busy,
+                    onClick: () => runAction("remove-" + acc.id, async () => {
+                      const res = await apiFetch2("/accounts/remove", {
+                        method: "POST",
+                        body: JSON.stringify({ id: acc.id })
+                      });
+                      onUpdate(res.snapshot);
+                      return "\u5DF2\u79FB\u9664\u8D26\u53F7\uFF1A" + acc.label;
+                    }),
+                    children: "\u79FB\u9664"
+                  }
+                )
+              ] })
+            ]
+          },
+          acc.id
+        );
+      }) }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsm-codearts-sub", children: snapshot.creditsError || "\u6682\u65E0\u8D26\u53F7\u4E0E\u79EF\u5206\u8BFB\u6570\uFF0C\u8BF7\u5148\u5728\u4E0B\u65B9\u5BFC\u5165\u6216\u6DFB\u52A0 CodeArts \u8D26\u53F7" }),
+      popoverAccount && (popoverAccount.credits || popoverAccount.current && snapshot.credits) && (0, import_react_dom.createPortal)(
+        (() => {
+          const popCredits = popoverAccount.credits ?? snapshot.credits;
+          const bars = buildWalletBars(popCredits);
+          return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
+            "div",
+            {
+              ref: popoverRef,
+              className: "dsm-codearts-credits-popover",
+              style: popoverPos ?? { visibility: "hidden", left: 0, top: 0 },
+              role: "dialog",
+              "aria-label": popoverAccount.label + " \u79EF\u5206\u8BE6\u60C5",
+              children: [
+                /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-pop-total", children: [
+                  /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsm-codearts-pop-total-label", children: "\u603B\u79EF\u5206" }),
+                  /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsm-codearts-pop-total-val", children: [
+                    formatNum(popCredits.available),
+                    " \u79EF\u5206"
+                  ] })
+                ] }),
+                /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "dsm-codearts-pop-sec", children: "\u79EF\u5206" }),
+                /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "dsm-codearts-pop-rows", children: bars.map((item) => {
+                  const hasTotal = typeof item.total === "number" && item.total > 0;
+                  const pct = hasTotal ? Math.min(100, Math.max(0, item.remain / item.total * 100)) : 0;
+                  const barColor = pct <= 5 && hasTotal ? "#e5484d" : pct <= 20 && hasTotal ? "#f5a623" : "#22a06b";
+                  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-pop-row", children: [
+                    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-pop-row-head", children: [
+                      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsm-codearts-pop-row-name", children: item.label }),
+                      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: item.remain > 0 ? "dsm-codearts-pop-row-val" : "dsm-codearts-pop-row-zero", children: [
+                        "\u5269 ",
+                        formatNum(item.remain),
+                        hasTotal ? " / " + formatNum(item.total) : ""
+                      ] })
+                    ] }),
+                    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "dsm-codearts-pop-bar", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+                      "div",
+                      {
+                        className: "dsm-codearts-pop-bar-fill",
+                        style: { width: pct + "%", background: barColor }
+                      }
+                    ) })
+                  ] }, item.key);
+                }) }),
+                popCredits.expiring7dAmount || popCredits.resetDate || popCredits.planName ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-pop-foot", children: [
+                  /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+                    popCredits.planName || "\u8D26\u53F7\u79EF\u5206",
+                    popCredits.resetDate ? " \xB7 \u91CD\u7F6E " + popCredits.resetDate : ""
+                  ] }),
+                  popCredits.expiring7dAmount ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { style: { color: "var(--dsw-alias-state-warn-primary,#f59e0b)" }, children: [
+                    "7\u65E5\u5230\u671F ",
+                    formatNum(popCredits.expiring7dAmount),
+                    "\uFF08",
+                    formatExpire(popCredits.nearestExpireAt),
+                    "\uFF09"
+                  ] }) : null
+                ] }) : null
+              ]
+            }
+          );
+        })(),
+        document.body
+      )
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "dsm-codearts-section", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-section-head", children: [
@@ -1657,7 +1831,37 @@ var CODEARTS_CARD_CSS = [
   ".dsm-codearts-composer-num{text-align:right!important;font-variant-numeric:tabular-nums}",
   ".dsm-codearts-composer-switch{appearance:none;border:0;background:transparent;padding:2px 0;margin:0;font:inherit;color:inherit;display:inline-flex;align-items:center;gap:6px;cursor:pointer;text-align:left}",
   ".dsm-codearts-composer-switch:hover:not(:disabled){color:var(--dsw-alias-brand-primary,#5686fe)}",
-  ".dsm-codearts-model-tag{display:inline-flex;align-items:center;padding:0 6px;border-radius:999px;font-size:10px;line-height:16px;background:rgba(217,45,32,.12);color:#e11d48;margin-left:6px}"
+  ".dsm-codearts-model-tag{display:inline-flex;align-items:center;padding:0 6px;border-radius:999px;font-size:10px;line-height:16px;background:rgba(217,45,32,.12);color:#e11d48;margin-left:6px}",
+  ".dsm-codearts-acc-summary{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;font-size:12px;color:var(--dsw-alias-label-secondary,#c6c9d0)}",
+  ".dsm-codearts-acc-total{font-weight:700;font-variant-numeric:tabular-nums;color:var(--dsw-alias-state-success-primary,#22a06b)}",
+  ".dsm-codearts-acc-list{display:flex;flex-direction:column;border:1px solid var(--dsw-alias-border-l2,#36373b);border-radius:10px;overflow:hidden;background:var(--dsw-alias-bg-layer-2,#232529)}",
+  ".dsm-codearts-acc-row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 12px;padding:9px 12px;transition:background .15s}",
+  ".dsm-codearts-acc-row+.dsm-codearts-acc-row{border-top:1px solid var(--dsw-alias-border-l2,#36373b)}",
+  ".dsm-codearts-acc-row-active{background:color-mix(in srgb,var(--dsw-alias-brand-primary,#5686fe) 7%,var(--dsw-alias-bg-layer-2,#232529))}",
+  ".dsm-codearts-acc-left{display:flex;align-items:center;flex-wrap:wrap;gap:6px 8px;min-width:0;flex:1 1 240px}",
+  ".dsm-codearts-acc-idx{font-size:11px;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-tertiary,#888);min-width:20px}",
+  ".dsm-codearts-acc-pick{appearance:none;border:0;background:transparent;padding:0;margin:0;font:inherit;color:var(--dsw-alias-label-primary,#e6e6e6);font-size:13px;font-weight:600;display:inline-flex;align-items:center;gap:6px;cursor:pointer;text-align:left}",
+  ".dsm-codearts-acc-pick:hover:not(:disabled){color:var(--dsw-alias-brand-primary,#5686fe)}",
+  ".dsm-codearts-acc-pick:disabled{cursor:default}",
+  ".dsm-codearts-acc-ttl{font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary,#999);font-variant-numeric:tabular-nums}",
+  ".dsm-codearts-acc-right{display:flex;align-items:center;flex-wrap:wrap;gap:6px 8px;justify-content:flex-end}",
+  ".dsm-codearts-credits-trigger{appearance:none;font:inherit;cursor:pointer;display:inline-flex;align-items:center;gap:5px;padding:4px 10px;border-radius:8px;border:1px solid color-mix(in srgb,var(--dsw-alias-brand-primary,#5686fe) 42%,transparent);background:color-mix(in srgb,var(--dsw-alias-brand-primary,#5686fe) 12%,transparent);color:var(--dsw-alias-brand-primary,#5686fe);font-size:12px;font-weight:600;line-height:16px;font-variant-numeric:tabular-nums;white-space:nowrap}",
+  ".dsm-codearts-credits-trigger:hover{background:color-mix(in srgb,var(--dsw-alias-brand-primary,#5686fe) 20%,transparent)}",
+  '.dsm-codearts-credits-trigger[aria-expanded="true"]{border-color:var(--dsw-alias-brand-primary,#5686fe);background:color-mix(in srgb,var(--dsw-alias-brand-primary,#5686fe) 22%,transparent)}',
+  ".dsm-codearts-credits-popover{position:fixed;z-index:1200;box-sizing:border-box;width:min(312px,calc(100vw - 24px));padding:12px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.28));border-radius:12px;background:var(--dsw-specific-menu,var(--dsw-alias-bg-layer-3,#232529));box-shadow:var(--dsw-elevation-prominent,0 10px 32px rgba(0,0,0,.32));backdrop-filter:var(--dsw-menu-backdrop-filter,none);font-size:12px;line-height:18px;color:var(--dsw-alias-label-primary,#e6e6e6)}",
+  ".dsm-codearts-pop-total{display:flex;align-items:baseline;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:8px;background:var(--dsw-alias-bg-layer-2,rgba(127,127,127,.1));margin-bottom:10px}",
+  ".dsm-codearts-pop-total-label{font-size:12px;font-weight:600;color:var(--dsw-alias-label-secondary,#c6c9d0)}",
+  ".dsm-codearts-pop-total-val{font-size:15px;font-weight:700;font-variant-numeric:tabular-nums;color:var(--dsw-alias-state-success-primary,#22a06b)}",
+  ".dsm-codearts-pop-sec{font-size:11px;font-weight:600;color:var(--dsw-alias-label-tertiary,#999);margin-bottom:8px}",
+  ".dsm-codearts-pop-rows{display:flex;flex-direction:column;gap:8px}",
+  ".dsm-codearts-pop-row{display:flex;flex-direction:column;gap:4px}",
+  ".dsm-codearts-pop-row-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;font-size:12px}",
+  ".dsm-codearts-pop-row-name{color:var(--dsw-alias-label-secondary,#c6c9d0);font-weight:500}",
+  ".dsm-codearts-pop-row-val{font-variant-numeric:tabular-nums;font-weight:600;color:var(--dsw-alias-state-success-primary,#22a06b)}",
+  ".dsm-codearts-pop-row-zero{color:var(--dsw-alias-label-tertiary,#888);font-weight:500}",
+  ".dsm-codearts-pop-bar{height:4px;border-radius:999px;background:rgba(127,127,127,.22);overflow:hidden}",
+  ".dsm-codearts-pop-bar-fill{height:100%;border-radius:999px;transition:width .2s}",
+  ".dsm-codearts-pop-foot{margin-top:10px;padding-top:8px;border-top:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.2));display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 8px;font-size:11px;color:var(--dsw-alias-label-tertiary,#999)}"
 ].join("\n");
 
 // src/client/CodeArtsCard.tsx
@@ -1723,6 +1927,15 @@ function mergeSnapshots(prev, next) {
   if (!next.models?.length && prev.models?.length) merged.models = prev.models;
   if (!next.visibleModelIds?.length && prev.visibleModelIds?.length) merged.visibleModelIds = prev.visibleModelIds;
   if (!next.credits && prev.credits) merged.credits = prev.credits;
+  if (!next.creditsSummary && prev.creditsSummary) merged.creditsSummary = prev.creditsSummary;
+  if (Array.isArray(next.accounts) && Array.isArray(prev.accounts)) {
+    const prevById = new Map(prev.accounts.map((a) => [a.id, a]));
+    merged.accounts = next.accounts.map((acc) => {
+      if (acc.credits) return acc;
+      const old = prevById.get(acc.id);
+      return old?.credits ? { ...acc, credits: old.credits } : acc;
+    });
+  }
   const nextCampaigns = next.welfare?.campaigns ?? [];
   if (!nextCampaigns.length && (prev.welfare?.campaigns?.length ?? 0) > 0) {
     merged.welfare = { ...next.welfare, campaigns: prev.welfare.campaigns };
@@ -1974,7 +2187,7 @@ function CodeArtsCard(props) {
 
 // src/client/ComposerCredits.tsx
 var import_react5 = require("react");
-var import_react_dom = require("react-dom");
+var import_react_dom2 = require("react-dom");
 var import_jsx_runtime7 = require("react/jsx-runtime");
 function unwrapVolatile(value) {
   if (value !== null && typeof value === "object") {
@@ -2128,7 +2341,7 @@ function ComposerCredits(props) {
         ]
       }
     ),
-    open && (0, import_react_dom.createPortal)(
+    open && (0, import_react_dom2.createPortal)(
       /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)(
         "div",
         {
