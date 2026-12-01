@@ -31,6 +31,17 @@ var PROVIDER = "codearts";
 var ROUTE_PREFIX = "/plugins/dsh-connect-codearts";
 var LOCALE_NS = "settings.codearts";
 var SETTINGS_SECTION_ID = "dsh-connect-codearts";
+var REASONING_EFFORTS = [
+  { id: "none", name: "\u5173\u95ED" },
+  { id: "minimal", name: "\u6700\u4F4E" },
+  { id: "low", name: "\u4F4E" },
+  { id: "medium", name: "\u4E2D" },
+  { id: "high", name: "\u9AD8" },
+  { id: "xhigh", name: "\u6781\u9AD8" },
+  { id: "max", name: "\u6700\u9AD8" }
+];
+var REASONING_EFFORT_IDS = REASONING_EFFORTS.map((effort) => effort.id);
+var REASONING_EFFORT_LABELS = Object.fromEntries(REASONING_EFFORTS.map((effort) => [effort.id, effort.name]));
 var CREDIT_WINDOW_MS = 7 * 24 * 60 * 60 * 1e3;
 var ESTIMATE_GUARD_MS = 60 * 1e3;
 var MAX_REQUEST_BYTES = 6 * 1024 * 1024;
@@ -967,13 +978,9 @@ var BUDGET_PRESETS = [
   { label: "512K", value: 524288 },
   { label: "1M", value: 1e6 }
 ];
-var EFFORT_LABELS = {
-  off: "\u5173\u95ED\u601D\u8003",
-  low: "\u4F4E",
-  medium: "\u4E2D",
-  high: "\u9AD8",
-  max: "\u6700\u5927"
-};
+var EFFORT_LABELS = Object.fromEntries(
+  REASONING_EFFORTS.map((effort) => [effort.id, effort.name])
+);
 function fmtK(tokens) {
   if (!tokens || tokens <= 0) return "\u2014";
   if (tokens >= 1e6) return (tokens / 1e6).toFixed(1).replace(/\.0$/, "") + "M";
@@ -1197,7 +1204,7 @@ function ModelsPanel(props) {
                     },
                     children: [
                       /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("option", { value: "", children: "\u63A8\u7406: \u9ED8\u8BA4" }),
-                      model.efforts.map((ef) => /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("option", { value: ef, children: [
+                      (model.efforts?.length ? model.efforts : REASONING_EFFORTS.map((effort2) => effort2.id)).map((ef) => /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("option", { value: ef, children: [
                         "\u63A8\u7406: ",
                         EFFORT_LABELS[ef] || ef
                       ] }, ef))

@@ -3,9 +3,11 @@ import { CodeArtsAdapter, handleLoopbackRequest } from './adapter.js';
 import {
   BASE_URL,
   name,
+  normalizeEffortId,
   PLUGIN_VERSION,
   PROVIDER,
   PROVIDER_DISPLAY_NAME,
+  REASONING_EFFORT_IDS,
   RESOURCE_URL,
   ROUTE_PREFIX,
 } from './constants.js';
@@ -146,8 +148,8 @@ function toPublicModels(rawModels, caps) {
       vision: imageIds.length ? imageIds.includes(model.id) : Boolean(model.supportsImages),
       toolCall: model.supportsToolCall !== false,
       reasoning: true,
-      efforts: ['off', 'low', 'medium', 'high', 'max'],
-      ...(defaultEffort ? { defaultEffort } : {}),
+      efforts: [...REASONING_EFFORT_IDS],
+      ...(normalizeEffortId(defaultEffort) ? { defaultEffort: normalizeEffortId(defaultEffort) } : {}),
       ...(model.description ? { description: model.description } : {}),
     };
   });
@@ -294,19 +296,15 @@ export function apply(ctx, initialConfig) {
         await client.listModels();
       }
       const decorated = await adapter.listModels();
+      // LlmDiscoveredModel 只认 id/name/contextWindow/maxTokens/inputModalities/badge；
+      // 档位菜单走 resolveModel 的 reasoning，这里重复声明只会被丢弃。
       return decorated.map(model => ({
         id: model.id,
         name: model.name,
-        provider: PROVIDER,
         ...(model.contextWindow ? { contextWindow: model.contextWindow } : {}),
         ...(model.maxOutputTokens ? { maxTokens: model.maxOutputTokens } : {}),
-        inputModalities: model.supportsImages ? ['text', 'image'] : ['text'],
-        ...(model.benefit ? { badge: '福利' } : {}),
-        reasoning: {
-          supportedEfforts: ['off', 'low', 'medium', 'high', 'max'],
-          canDisableThinking: true,
-          ...(model.defaultEffort ? { defaultEffort: model.defaultEffort } : {}),
-        },
+        inputModalities: model.inputModalities,
+        ...(model.benefit ? { badge: { text: '福利', tone: 'info' } } : {}),
       }));
     });
   }
@@ -792,6 +790,7 @@ export function apply(ctx, initialConfig) {
 }
 
 export { buildUpstreamPayload, CodeArtsAdapter, deriveSessionId, hostIsLoopback, originIsLoopback } from './adapter.js';
+export { normalizeEffortId, REASONING_EFFORTS, REASONING_EFFORT_IDS, REASONING_EFFORT_LABELS } from './constants.js';
 export { canonicalQueryOf, canonicalUriOf, signRequest } from './signing.js';
 export { CodeArtsCredentialStore, normalizeCredential, normalizeCookieSession, parseCookieExport, redactCredential, safeErrorMessage } from './store.js';
 export { CodeArtsUpstreamClient } from './upstream.js';

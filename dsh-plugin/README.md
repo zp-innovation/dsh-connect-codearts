@@ -12,6 +12,7 @@ This directory is additive: the existing Rust/WASM plugin in the repository root
   - **界面与能力**: Composer credits pill (`composer` or `dock`), color/mono icon style, poll interval, sidebar independent entry toggle, upstream endpoints, and host capability bindings.
   - **诊断**: Redacted runtime diagnostics, host capability readiness, catalog warnings, and log viewer.
 - Composer credits capsule (`conversation.input.right` / `conversation.composer.dock`) and model tag (`conversation.input.model.label`).
+- Reasoning ceiling in the composer: every model advertises the gateway's ladder (`none` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max`) through `reasoning.efforts`, so the chat input shows the effort picker; the settings panel default is used when the composer leaves it at "默认". The picker value reaches the wire as `reasoning_effort` (`off` is normalized to `none`).
 - Strictly loopback OpenAI-compatible shim (`/plugins/dsh-connect-codearts/shim/v1/models`, `/plugins/dsh-connect-codearts/shim/v1/chat/completions`).
 
 ## 网页登录（OAuth + PKCE + DPoP）

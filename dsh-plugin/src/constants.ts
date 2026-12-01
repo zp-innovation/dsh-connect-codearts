@@ -21,6 +21,36 @@ export const WELFARE_CLAIM_PATH = '/v1/ops/claim';
 export const WELFARE_CONFIRM_PATH = '/v1/ops/confirm';
 export const BENEFIT_CONFIG_PATH = '/api/v1/gateway/config';
 
+/**
+ * 推理档位：上游网关（chat/completions）只认这一组字面量，
+ * 传别的值会 400（ModelArts.81001 reasoning_effort must be [none, minimal, low, medium, high, xhigh, max]）。
+ * 宿主会把它原样放进对话窗口的档位菜单，因此顺序 = 菜单顺序。
+ */
+export const REASONING_EFFORTS = [
+  { id: 'none', name: '关闭' },
+  { id: 'minimal', name: '最低' },
+  { id: 'low', name: '低' },
+  { id: 'medium', name: '中' },
+  { id: 'high', name: '高' },
+  { id: 'xhigh', name: '极高' },
+  { id: 'max', name: '最高' },
+];
+export const REASONING_EFFORT_IDS = REASONING_EFFORTS.map(effort => effort.id);
+export const REASONING_EFFORT_LABELS = Object.fromEntries(REASONING_EFFORTS.map(effort => [effort.id, effort.name]));
+
+/**
+ * 归一化外部传进来的档位：'off'（旧配置/pi-ai 写法）等价于上游的 'none'，
+ * 大小写与连字符宽松处理，未知值返回空串（调用方回退到默认档）。
+ */
+export function normalizeEffortId(value) {
+  const raw = String(value ?? '').trim().toLowerCase().replace(/[\s_-]+/g, '');
+  if (!raw) return '';
+  if (raw === 'off' || raw === 'none' || raw === 'disabled') return 'none';
+  if (raw === 'xhigh' || raw === 'extrahigh') return 'xhigh';
+  if (REASONING_EFFORT_IDS.includes(raw)) return raw;
+  return '';
+}
+
 export const STREAM_IDLE_TIMEOUT_MS = 300000;
 export const CREDIT_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 export const ESTIMATE_GUARD_MS = 60 * 1000;

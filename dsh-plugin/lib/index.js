@@ -887,6 +887,25 @@ var WELFARE_DELIVERY_PATH = "/v1/ops/delivery?channel=IDE";
 var WELFARE_CLAIM_PATH = "/v1/ops/claim";
 var WELFARE_CONFIRM_PATH = "/v1/ops/confirm";
 var BENEFIT_CONFIG_PATH = "/api/v1/gateway/config";
+var REASONING_EFFORTS = [
+  { id: "none", name: "\u5173\u95ED" },
+  { id: "minimal", name: "\u6700\u4F4E" },
+  { id: "low", name: "\u4F4E" },
+  { id: "medium", name: "\u4E2D" },
+  { id: "high", name: "\u9AD8" },
+  { id: "xhigh", name: "\u6781\u9AD8" },
+  { id: "max", name: "\u6700\u9AD8" }
+];
+var REASONING_EFFORT_IDS = REASONING_EFFORTS.map((effort) => effort.id);
+var REASONING_EFFORT_LABELS = Object.fromEntries(REASONING_EFFORTS.map((effort) => [effort.id, effort.name]));
+function normalizeEffortId(value) {
+  const raw = String(value ?? "").trim().toLowerCase().replace(/[\s_-]+/g, "");
+  if (!raw) return "";
+  if (raw === "off" || raw === "none" || raw === "disabled") return "none";
+  if (raw === "xhigh" || raw === "extrahigh") return "xhigh";
+  if (REASONING_EFFORT_IDS.includes(raw)) return raw;
+  return "";
+}
 var STREAM_IDLE_TIMEOUT_MS = 3e5;
 var CREDIT_WINDOW_MS = 7 * 24 * 60 * 60 * 1e3;
 var ESTIMATE_GUARD_MS = 60 * 1e3;
@@ -1908,9 +1927,6 @@ var CodeArtsCredentialStore = class {
 };
 
 // src/adapter.ts
-function reasoningIsOff(value) {
-  return value === "off" || value === "none";
-}
 function stripThinking(messages, includeCurrent = false) {
   if (!Array.isArray(messages)) return [];
   return messages.map((message, index) => {
@@ -1932,6 +1948,24 @@ function shortenToolName(name2) {
   const raw = String(name2 ?? "tool");
   return raw.length > 64 ? "t_" + sha256Hex(raw).slice(0, 16) : raw;
 }
+var HOST_ONLY_KEYS = [
+  "provider",
+  "credential",
+  "headers",
+  "signal",
+  "purpose",
+  "toolHistory",
+  "chatId",
+  "chat_id",
+  "sessionId",
+  "conversationId",
+  "apiKey",
+  "api_key"
+];
+function firstDefinedValue(...values) {
+  for (const value of values) if (value !== void 0 && value !== null) return value;
+  return void 0;
+}
 function buildUpstreamPayload(request, modelInfo) {
   const body = { ...request ?? {} };
   if (!Array.isArray(body.messages) || body.messages.length === 0) {
@@ -1940,14 +1974,25 @@ function buildUpstreamPayload(request, modelInfo) {
   body.model = String(body.model ?? "").trim();
   if (!body.model) throw new Error("CodeArts chat requires a model id");
   body.messages = stripThinking(body.messages);
-  const off = reasoningIsOff(body.reasoning_effort) || reasoningIsOff(body.reasoningEffort) || reasoningIsOff(body.effort) || body.enable_thinking === false;
+  const rawEffort = firstDefinedValue(body.reasoning_effort, body.reasoningEffort, body.effort, body.reasoning);
+  delete body.reasoningEffort;
+  delete body.effort;
+  delete body.reasoning;
+  const off = body.enable_thinking === false;
   if (off) {
     delete body.reasoning_effort;
-    delete body.reasoningEffort;
-    delete body.effort;
     delete body.enable_thinking;
+  } else {
+    const effort = normalizeEffortId(rawEffort);
+    if (effort) body.reasoning_effort = effort;
+    else delete body.reasoning_effort;
   }
   delete body.thinking_off;
+  if (body.max_tokens === void 0 && body.max_completion_tokens === void 0 && body.maxTokens !== void 0) {
+    body.max_tokens = body.maxTokens;
+  }
+  delete body.maxTokens;
+  for (const key of HOST_ONLY_KEYS) delete body[key];
   if (Array.isArray(body.tools)) {
     body.tools = body.tools.map((tool) => ({
       ...tool,
@@ -2034,19 +2079,29 @@ var CodeArtsAdapter = class {
     const rawCtx = finiteNumber(model.contextWindow, 0);
     const overrideCtx = prefs.contextOverrides?.[model.id];
     const contextWindow = typeof overrideCtx === "number" && overrideCtx > 0 ? rawCtx > 0 ? Math.min(rawCtx, overrideCtx) : overrideCtx : rawCtx > 0 ? rawCtx : void 0;
-    const defaultEffort = prefs.defaultEfforts?.[model.id];
+    const defaultEffort = normalizeEffortId(prefs.defaultEfforts?.[model.id]);
+    const maxOutputTokens = finiteNumber(model.maxOutputTokens, 0);
     return {
       id: model.id,
       name: model.name,
       provider: PROVIDER,
       description: model.description,
+      // 下面三项是旧宿主字段，留给自家快照/设置页用；宿主只认 context / defaultMaxTokens / inputModalities。
       contextWindow,
-      maxOutputTokens: model.maxOutputTokens,
+      maxOutputTokens,
       supportsImages,
       supportsToolCall: model.supportsToolCall,
       source: model.source,
       benefit: model.benefit,
       credits: model.credits,
+      // 宿主 normalizeModelInfo 只保留这三组能力字段：少了 reasoning，对话窗口就不出档位控件。
+      ...contextWindow > 0 ? { context: { contextWindow } } : {},
+      ...maxOutputTokens > 0 ? { defaultMaxTokens: Math.min(maxOutputTokens, MAX_OUTPUT_TOKENS) } : {},
+      inputModalities: supportsImages ? ["text", "image"] : ["text"],
+      reasoning: {
+        efforts: REASONING_EFFORTS.map((effort) => ({ id: effort.id, name: effort.name })),
+        ...defaultEffort ? { defaultEffort } : {}
+      },
       ...defaultEffort ? { defaultEffort } : {}
     };
   }
@@ -2083,9 +2138,13 @@ var CodeArtsAdapter = class {
   async *stream(options) {
     const resolved = await this.resolveModel(PROVIDER, options.model);
     const callOptions = { ...options };
-    if (callOptions.reasoning_effort === void 0 && callOptions.reasoningEffort === void 0 && callOptions.effort === void 0 && callOptions.enable_thinking === void 0 && resolved.defaultEffort) {
-      callOptions.reasoning_effort = resolved.defaultEffort;
-    }
+    const requestedEffort = normalizeEffortId(firstDefinedValue(
+      callOptions.reasoningEffort,
+      callOptions.reasoning_effort,
+      callOptions.effort,
+      callOptions.reasoning
+    )) || normalizeEffortId(callOptions.enable_thinking === false ? "none" : resolved.reasoning?.defaultEffort);
+    if (requestedEffort) callOptions.reasoning_effort = requestedEffort;
     const payload = buildUpstreamPayload(callOptions, resolved);
     const credential = options.credential ?? await this.client.store.ensure();
     const sessionIdentity = sessionIdentityOf(credential);
@@ -3001,8 +3060,8 @@ function toPublicModels(rawModels, caps) {
       vision: imageIds.length ? imageIds.includes(model.id) : Boolean(model.supportsImages),
       toolCall: model.supportsToolCall !== false,
       reasoning: true,
-      efforts: ["off", "low", "medium", "high", "max"],
-      ...defaultEffort ? { defaultEffort } : {},
+      efforts: [...REASONING_EFFORT_IDS],
+      ...normalizeEffortId(defaultEffort) ? { defaultEffort: normalizeEffortId(defaultEffort) } : {},
       ...model.description ? { description: model.description } : {}
     };
   });
@@ -3143,16 +3202,10 @@ function apply(ctx, initialConfig) {
       return decorated.map((model) => ({
         id: model.id,
         name: model.name,
-        provider: PROVIDER,
         ...model.contextWindow ? { contextWindow: model.contextWindow } : {},
         ...model.maxOutputTokens ? { maxTokens: model.maxOutputTokens } : {},
-        inputModalities: model.supportsImages ? ["text", "image"] : ["text"],
-        ...model.benefit ? { badge: "\u798F\u5229" } : {},
-        reasoning: {
-          supportedEfforts: ["off", "low", "medium", "high", "max"],
-          canDisableThinking: true,
-          ...model.defaultEffort ? { defaultEffort: model.defaultEffort } : {}
-        }
+        inputModalities: model.inputModalities,
+        ...model.benefit ? { badge: { text: "\u798F\u5229", tone: "info" } } : {}
       }));
     });
   }
@@ -3629,6 +3682,9 @@ export {
   CodeArtsCredentialStore,
   CodeArtsUpstreamClient,
   Config,
+  REASONING_EFFORTS,
+  REASONING_EFFORT_IDS,
+  REASONING_EFFORT_LABELS,
   apply,
   buildAuthorizeUrl,
   buildUpstreamPayload,
@@ -3645,6 +3701,7 @@ export {
   name,
   normalizeCookieSession,
   normalizeCredential,
+  normalizeEffortId,
   originIsLoopback,
   parseCookieExport,
   redactCredential,

@@ -6,6 +6,8 @@ import {
   MAX_REQUEST_BYTES,
   MAX_TOOL_CALLS,
   PLUGIN_VERSION,
+  REASONING_EFFORTS,
+  normalizeEffortId,
   PROVIDER,
   PROVIDER_DISPLAY_NAME,
   ROUTE_PREFIX,
@@ -17,10 +19,6 @@ import {
 } from './constants.js';
 import { sha256Hex, signRequest } from './signing.js';
 import { safeErrorMessage, sessionIdentityOf } from './store.js';
-
-function reasoningIsOff(value) {
-  return value === 'off' || value === 'none';
-}
 
 function stripThinking(messages, includeCurrent = false) {
   if (!Array.isArray(messages)) return [];
@@ -47,6 +45,26 @@ function shortenToolName(name) {
   return raw.length > 64 ? 't_' + sha256Hex(raw).slice(0, 16) : raw;
 }
 
+const HOST_ONLY_KEYS = [
+  'provider',
+  'credential',
+  'headers',
+  'signal',
+  'purpose',
+  'toolHistory',
+  'chatId',
+  'chat_id',
+  'sessionId',
+  'conversationId',
+  'apiKey',
+  'api_key',
+];
+
+function firstDefinedValue(...values) {
+  for (const value of values) if (value !== undefined && value !== null) return value;
+  return undefined;
+}
+
 export function buildUpstreamPayload(request, modelInfo) {
   const body = { ...(request ?? {}) };
   if (!Array.isArray(body.messages) || body.messages.length === 0) {
@@ -56,14 +74,31 @@ export function buildUpstreamPayload(request, modelInfo) {
   if (!body.model) throw new Error('CodeArts chat requires a model id');
   body.messages = stripThinking(body.messages);
 
-  const off = reasoningIsOff(body.reasoning_effort) || reasoningIsOff(body.reasoningEffort) || reasoningIsOff(body.effort) || body.enable_thinking === false;
+  // 宿主的 GenerateOptions 用 camelCase reasoningEffort，pi-ai 用 reasoning，
+  // 两者都不能直接进 wire（上游只认 reasoning_effort，多余字段虽被忽略但会误导排查）。
+  const rawEffort = firstDefinedValue(body.reasoning_effort, body.reasoningEffort, body.effort, body.reasoning);
+  delete body.reasoningEffort;
+  delete body.effort;
+  delete body.reasoning;
+  const off = body.enable_thinking === false;
   if (off) {
     delete body.reasoning_effort;
-    delete body.reasoningEffort;
-    delete body.effort;
     delete body.enable_thinking;
+  } else {
+    const effort = normalizeEffortId(rawEffort);
+    if (effort) body.reasoning_effort = effort;
+    else delete body.reasoning_effort;
   }
   delete body.thinking_off;
+
+  // 宿主用 maxTokens（camelCase）；上游只认 max_tokens / max_completion_tokens。
+  if (body.max_tokens === undefined && body.max_completion_tokens === undefined && body.maxTokens !== undefined) {
+    body.max_tokens = body.maxTokens;
+  }
+  delete body.maxTokens;
+
+  // 宿主调用上下文里的控制字段一律不上 wire。
+  for (const key of HOST_ONLY_KEYS) delete body[key];
 
   if (Array.isArray(body.tools)) {
     body.tools = body.tools.map(tool => ({
@@ -171,19 +206,29 @@ export class CodeArtsAdapter {
     const contextWindow = typeof overrideCtx === 'number' && overrideCtx > 0
       ? (rawCtx > 0 ? Math.min(rawCtx, overrideCtx) : overrideCtx)
       : (rawCtx > 0 ? rawCtx : undefined);
-    const defaultEffort = prefs.defaultEfforts?.[model.id];
+    const defaultEffort = normalizeEffortId(prefs.defaultEfforts?.[model.id]);
+    const maxOutputTokens = finiteNumber(model.maxOutputTokens, 0);
     return {
       id: model.id,
       name: model.name,
       provider: PROVIDER,
       description: model.description,
+      // 下面三项是旧宿主字段，留给自家快照/设置页用；宿主只认 context / defaultMaxTokens / inputModalities。
       contextWindow,
-      maxOutputTokens: model.maxOutputTokens,
+      maxOutputTokens,
       supportsImages,
       supportsToolCall: model.supportsToolCall,
       source: model.source,
       benefit: model.benefit,
       credits: model.credits,
+      // 宿主 normalizeModelInfo 只保留这三组能力字段：少了 reasoning，对话窗口就不出档位控件。
+      ...(contextWindow > 0 ? { context: { contextWindow } } : {}),
+      ...(maxOutputTokens > 0 ? { defaultMaxTokens: Math.min(maxOutputTokens, MAX_OUTPUT_TOKENS) } : {}),
+      inputModalities: supportsImages ? ['text', 'image'] : ['text'],
+      reasoning: {
+        efforts: REASONING_EFFORTS.map(effort => ({ id: effort.id, name: effort.name })),
+        ...(defaultEffort ? { defaultEffort } : {}),
+      },
       ...(defaultEffort ? { defaultEffort } : {}),
     };
   }
@@ -222,15 +267,14 @@ export class CodeArtsAdapter {
   async *stream(options) {
     const resolved = await this.resolveModel(PROVIDER, options.model);
     const callOptions = { ...options };
-    if (
-      callOptions.reasoning_effort === undefined
-      && callOptions.reasoningEffort === undefined
-      && callOptions.effort === undefined
-      && callOptions.enable_thinking === undefined
-      && resolved.defaultEffort
-    ) {
-      callOptions.reasoning_effort = resolved.defaultEffort;
-    }
+    // 对话窗口选的档位由宿主以 reasoningEffort（camelCase）传下来；没有就落到设置页的默认档。
+    const requestedEffort = normalizeEffortId(firstDefinedValue(
+      callOptions.reasoningEffort,
+      callOptions.reasoning_effort,
+      callOptions.effort,
+      callOptions.reasoning,
+    )) || normalizeEffortId(callOptions.enable_thinking === false ? 'none' : resolved.reasoning?.defaultEffort);
+    if (requestedEffort) callOptions.reasoning_effort = requestedEffort;
     const payload = buildUpstreamPayload(callOptions, resolved);
     const credential = options.credential ?? await this.client.store.ensure();
     const sessionIdentity = sessionIdentityOf(credential);

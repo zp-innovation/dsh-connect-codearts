@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { REASONING_EFFORTS } from '../constants.js';
 import type { CodeArtsModelProbeResult, CodeArtsSnapshot } from '../types.js';
 
 const BUDGET_PRESETS = [
@@ -11,13 +12,9 @@ const BUDGET_PRESETS = [
   { label: '1M', value: 1000000 },
 ];
 
-const EFFORT_LABELS: Record<string, string> = {
-  off: '关闭思考',
-  low: '低',
-  medium: '中',
-  high: '高',
-  max: '最大',
-};
+const EFFORT_LABELS: Record<string, string> = Object.fromEntries(
+  REASONING_EFFORTS.map(effort => [effort.id, effort.name]),
+);
 
 function fmtK(tokens?: number): string {
   if (!tokens || tokens <= 0) return '—';
@@ -267,7 +264,7 @@ export function ModelsPanel(props: {
                       }}
                     >
                       <option value="">推理: 默认</option>
-                      {model.efforts.map(ef => (
+                      {(model.efforts?.length ? model.efforts : REASONING_EFFORTS.map(effort => effort.id)).map(ef => (
                         <option key={ef} value={ef}>推理: {EFFORT_LABELS[ef] || ef}</option>
                       ))}
                     </select>

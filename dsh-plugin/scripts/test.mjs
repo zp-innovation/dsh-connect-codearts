@@ -222,7 +222,7 @@ const built = buildUpstreamPayload({
 assert.equal(built.stream, true);
 assert.equal(built.stream_options.include_usage, true);
 assert.equal(built.max_tokens, 1124);
-assert.equal(built.reasoning_effort, undefined);
+assert.equal(built.reasoning_effort, 'none'); // 上游只认 none，'off' 在签名前归一
 assert.equal(built.tool_choice, 'required');
 assert.ok(built.tools[0].function.name.length <= 64);
 assert.equal(built.messages[0].reasoning_content, undefined);
@@ -230,6 +230,41 @@ assert.equal(built.messages[0].content.length, 1);
 assert.match(deriveSessionId('chat-abc'), /^[0-9a-f]{32}$/);
 assert.equal(deriveSessionId('chat-abc'), deriveSessionId('chat-abc'));
 assert.notEqual(deriveSessionId('chat-abc'), deriveSessionId('chat-abd'));
+// 4b. Reasoning effort plumbing: composer -> wire, and the capability the composer menu reads
+const { normalizeEffortId, REASONING_EFFORT_IDS, CodeArtsAdapter } = await import(pathToFileURL(resolve(base, 'lib/index.js')).href);
+assert.deepEqual([...REASONING_EFFORT_IDS], ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+assert.equal(normalizeEffortId('off'), 'none');
+assert.equal(normalizeEffortId('XHigh'), 'xhigh');
+assert.equal(normalizeEffortId('extra-high'), 'xhigh');
+assert.equal(normalizeEffortId('bogus'), '');
+const effortBuilt = buildUpstreamPayload({
+  model: 'GLM-5.2',
+  reasoningEffort: 'high',
+  maxTokens: 4096,
+  provider: 'codearts',
+  chatId: 'chat-1',
+  sessionId: 'sess-1',
+  signal: new AbortController().signal,
+  messages: [{ role: 'user', content: 'hi' }],
+}, { maxOutputTokens: 8192 });
+assert.equal(effortBuilt.reasoning_effort, 'high');
+assert.equal(effortBuilt.reasoningEffort, undefined);
+assert.equal(effortBuilt.max_tokens, 4096);
+assert.equal(effortBuilt.maxTokens, undefined);
+for (const key of ['provider', 'chatId', 'sessionId', 'signal']) assert.equal(effortBuilt[key], undefined, key + ' must not reach the wire');
+const thinkingOff = buildUpstreamPayload({ model: 'm', enable_thinking: false, reasoning_effort: 'high', messages: [{ role: 'user', content: 'hi' }] }, { maxOutputTokens: 8192 });
+assert.equal(thinkingOff.reasoning_effort, undefined);
+assert.equal(thinkingOff.enable_thinking, undefined);
+const adapterForInfo = new CodeArtsAdapter({}, { getPreferences: () => ({ defaultEfforts: { 'glm-5.2': 'off' } }) });
+const info = adapterForInfo.decorateModel({ id: 'glm-5.2', name: 'GLM-5.2', supportsImages: true, contextWindow: 202752, maxOutputTokens: 65536 });
+assert.equal(info.provider, 'codearts');
+assert.equal(info.context.contextWindow, 202752);
+assert.equal(info.defaultMaxTokens, 65536);
+assert.deepEqual(info.inputModalities, ['text', 'image']);
+assert.deepEqual(info.reasoning.efforts.map(e => e.id), ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+assert.equal(info.reasoning.defaultEffort, 'none');
+assert.equal(adapterForInfo.decorateModel({ id: 'x', name: 'X', supportsImages: false }).reasoning.defaultEffort, undefined);
+
 assert.equal(hostIsLoopback('127.0.0.1:56294'), true);
 assert.equal(hostIsLoopback('evil.example.com'), false);
 assert.equal(originIsLoopback('http://localhost:3000'), true);
