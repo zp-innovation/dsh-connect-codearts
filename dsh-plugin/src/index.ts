@@ -15,6 +15,7 @@ import {
 } from './constants.js';
 import { logInfo, readFailures, readLogs, recordFailure } from './logger.js';
 import { readKeeperStatus, spawnKeeper, stopKeeper } from './keeper.js';
+import { CodeArtsPool } from './pool.js';
 import { CodeArtsCredentialStore, displayNameOf, identityOf, parseCookieExport, safeErrorMessage } from './store.js';
 import { CodeArtsUsageLedger } from './usage-ledger.js';
 import { CodeArtsUpstreamClient } from './upstream.js';
@@ -40,6 +41,9 @@ export const Config = z.object({
   iconStyle: z.string().default('color').description('Plugin icon style: color or mono').volatile(),
   stripHarnessIdentity: z.boolean().default(true).description('Avoid sending foreign agent identities to CodeArts').volatile(),
   poolFailoverEnabled: z.boolean().default(false).description('Try fallback saved accounts if active account stream fails').volatile(),
+  poolRotationStrategy: z.string().default('priority').description('Multi-account rotation strategy: priority or round-robin').volatile(),
+  poolOrder: z.array(z.string()).default([]).description('Explicit account priority order in pool').volatile(),
+  poolExcludedIds: z.array(z.string()).default([]).description('Account IDs excluded from automatic pool rotation').volatile(),
   autoClaim: z.boolean().default(false).description('Automatically claim available welfare campaigns in the background').volatile(),
   keepAliveDaemon: z.boolean().default(false).description('Run a detached keeper process that renews refresh_token while DSH is closed').volatile(),
   sessionOpenCapability: z.string().default('').description('Optional host capability name used to open a CodeArts session').volatile(),
@@ -124,6 +128,9 @@ function capabilitiesFromConfig(cfg) {
     iconStyle: cfg.iconStyle === 'mono' ? 'mono' : 'color',
     stripHarnessIdentity: cfg.stripHarnessIdentity !== false,
     poolFailoverEnabled: cfg.poolFailoverEnabled === true,
+    poolRotationStrategy: cfg.poolRotationStrategy === 'round-robin' ? 'round-robin' : 'priority',
+    poolOrder: Array.isArray(cfg.poolOrder) ? cfg.poolOrder.map(String).filter(Boolean) : [],
+    poolExcludedIds: Array.isArray(cfg.poolExcludedIds) ? cfg.poolExcludedIds.map(String).filter(Boolean) : [],
     autoClaim: cfg.autoClaim === true,
     keepAliveDaemon: cfg.keepAliveDaemon === true,
     baseUrl: String(cfg.baseUrl || BASE_URL).replace(/\$/, ''),
@@ -236,6 +243,9 @@ export function apply(ctx, initialConfig) {
       defaultEfforts: capabilitiesFromConfig(live).defaultEfforts,
       contextOverrides: capabilitiesFromConfig(live).contextOverrides,
       poolFailoverEnabled: live.poolFailoverEnabled === true,
+      poolRotationStrategy: live.poolRotationStrategy === 'round-robin' ? 'round-robin' : 'priority',
+      poolOrder: Array.isArray(live.poolOrder) ? live.poolOrder.map(String).filter(Boolean) : [],
+      poolExcludedIds: Array.isArray(live.poolExcludedIds) ? live.poolExcludedIds.map(String).filter(Boolean) : [],
     };
   };
 
@@ -247,10 +257,19 @@ export function apply(ctx, initialConfig) {
     }
   };
 
+  const pool = new CodeArtsPool({
+    store,
+    client,
+    getPoolConfig: () => getPreferences(),
+    clockNow: () => Date.now(),
+    log: logInfo,
+  });
+
   const adapter = new CodeArtsAdapter(client, {
     stripHarnessIdentity: config.stripHarnessIdentity,
     getPreferences,
     usageLedger,
+    pool,
   });
   const disposers = [];
 
@@ -342,6 +361,7 @@ export function apply(ctx, initialConfig) {
       source: 'oauth-web',
     }, { source: 'oauth-web' });
     client.clearUsageCache();
+    pool.resetRuntime(saved.identity);
     try { await backfillIdentity(saved.identity); } catch {}
     try { await client.refreshModels(true); adapter.setModels(client.models); } catch {}
     refreshModelDiscovery();
@@ -379,7 +399,10 @@ export function apply(ctx, initialConfig) {
       const failed = results.filter(r => !r.ok);
       if (failed.length) recordFailure('keepalive: ' + failed.map(r => (r.id || '') + ' ' + (r.error || '')).join(' | ').slice(0, 400));
       const refreshed = results.filter(r => r.ok && r.action === 'refreshed');
-      if (refreshed.length) logInfo('keepalive refreshed accounts:', refreshed.map(r => r.id).join(','));
+      if (refreshed.length) {
+        for (const item of refreshed) pool.resetRuntime(item.id);
+        logInfo('keepalive refreshed accounts:', refreshed.map(r => r.id).join(','));
+      }
       try { await runAutoClaimSweep(); } catch (error) { recordFailure(error); }
     } catch (error) {
       recordFailure(error);
@@ -415,7 +438,14 @@ export function apply(ctx, initialConfig) {
   const runDetailFetch = force => {
     if (detailInflight) return detailInflight;
     detailInflight = Promise.allSettled([
-      client.usageForAllAccounts(force),
+      client.usageForAllAccounts(force).then(res => {
+        for (const acc of store.accounts) {
+          const id = acc.id || identityOf(acc);
+          const cached = client.getCachedUsage(id);
+          if (cached?.credits) pool.syncUsage(id, cached.credits);
+        }
+        return res;
+      }),
       client.listModels(force).then(list => {
         adapter.setModels(client.models);
         return list;
@@ -495,14 +525,16 @@ export function apply(ctx, initialConfig) {
       }
     }
 
-    const accounts = store.listAccounts().map(acc => {
+    const accountsWithUsage = store.listAccounts().map(acc => {
       const cached = client.getCachedUsage(acc.id);
+      if (cached?.credits) pool.syncUsage(acc.id, cached.credits);
       return {
         ...acc,
         ...(acc.current && credits ? { credits } : cached?.credits ? { credits: cached.credits } : {}),
         ...(acc.current && creditsError ? { creditsError } : cached?.error ? { creditsError: cached.error } : {}),
       };
     });
+    const accounts = pool.describeAccounts(accountsWithUsage, caps);
 
     const models = toPublicModels(client.models, caps);
     const visibleModelsExplicit = live.visibleModelsExplicit === true;
@@ -538,6 +570,7 @@ export function apply(ctx, initialConfig) {
       ...(creditsSummary ? { creditsSummary } : {}),
       ...(options.detail ? { usageLedger: usageLedger.summary() } : {}),
       keeper: readKeeperStatus(live.keepAliveDaemon === true),
+      pool: pool.summary(caps),
       models,
       visibleModelIds,
       visibleModelsExplicit,
@@ -623,6 +656,7 @@ export function apply(ctx, initialConfig) {
           const targetId = String(body.accountId || '') || undefined;
           const refreshed = await store.refresh(targetId);
           client.clearUsageCache(refreshed.identity);
+          pool.resetRuntime(refreshed.identity);
           logInfo('credential refreshed:', refreshed.identity);
           return { ok: true, credential: refreshed, snapshot: await buildSnapshot({ detail: true, refresh: true }) };
         })],
@@ -639,6 +673,7 @@ export function apply(ctx, initialConfig) {
           }
           const saved = store.set(input, { source: 'manual' });
           client.clearUsageCache(saved.identity);
+          pool.resetRuntime(saved.identity);
           try { await backfillIdentity(saved.identity); } catch {}
           try { await client.refreshModels(true); adapter.setModels(client.models); } catch {}
           refreshModelDiscovery();
@@ -729,6 +764,7 @@ export function apply(ctx, initialConfig) {
           const body = await readBody(req);
           const saved = store.importDesktopAuth(body.key);
           client.clearUsageCache(saved.identity);
+          pool.resetRuntime(saved.identity);
           try { await backfillIdentity(saved.identity); } catch {}
           try { await client.refreshModels(true); adapter.setModels(client.models); } catch {}
           refreshModelDiscovery();
@@ -747,6 +783,7 @@ export function apply(ctx, initialConfig) {
           const targetId = String(body.id || '');
           store.removeAccount(targetId);
           client.clearUsageCache(targetId);
+          pool.resetRuntime(targetId);
           refreshModelDiscovery();
           logInfo('account removed:', targetId);
           return { ok: true, snapshot: await buildSnapshot({ detail: true }) };
@@ -868,6 +905,40 @@ export function apply(ctx, initialConfig) {
           logInfo('welfare claim-all:', outcomes.map(o => o.outcome).join(','));
           return { ok: true, attempted: targets.length, outcomes, snapshot: await buildSnapshot({ detail: true, refresh: true }) };
         })],
+        [ROUTE_PREFIX + '/pool/save', jsonHandler(async req => {
+          const body = await readBody(req);
+          const patch = {};
+          if (typeof body.poolFailoverEnabled === 'boolean') patch.poolFailoverEnabled = body.poolFailoverEnabled;
+          if (body.poolRotationStrategy === 'round-robin' || body.poolRotationStrategy === 'priority') {
+            patch.poolRotationStrategy = body.poolRotationStrategy;
+          }
+          if (Array.isArray(body.poolOrder)) patch.poolOrder = body.poolOrder.map(String).filter(Boolean);
+          if (Array.isArray(body.poolExcludedIds)) patch.poolExcludedIds = body.poolExcludedIds.map(String).filter(Boolean);
+          if (body.poolRotationStrategy === 'round-robin' || body.poolRotationStrategy === 'priority') {
+            patch.poolRotationStrategy = body.poolRotationStrategy;
+          }
+          if (Array.isArray(body.poolOrder)) {
+            patch.poolOrder = body.poolOrder.map(String).filter(Boolean);
+          }
+          if (Array.isArray(body.poolExcludedIds)) {
+            patch.poolExcludedIds = body.poolExcludedIds.map(String).filter(Boolean);
+          }
+          await writeConfigPatch(patch);
+          logInfo('pool config saved');
+          return { ok: true, snapshot: await buildSnapshot({ detail: true }) };
+        })],
+        [ROUTE_PREFIX + '/pool/sweep', jsonHandler(async req => {
+          const body = await readBody(req).catch(() => ({}));
+          const result = await pool.sweep({ resetTransient: Boolean(body.resetTransient) });
+          return { ok: true, ...result, snapshot: await buildSnapshot({ detail: true }) };
+        })],
+        [ROUTE_PREFIX + '/pool/reset', jsonHandler(async req => {
+          const body = await readBody(req).catch(() => ({}));
+          const accountId = body.accountId ? String(body.accountId) : undefined;
+          pool.resetRuntime(accountId);
+          logInfo('pool runtime reset:', accountId || 'all');
+          return { ok: true, snapshot: await buildSnapshot({ detail: true }) };
+        })],
         [ROUTE_PREFIX + '/keeper/toggle', jsonHandler(async req => {
           const body = await readBody(req);
           const keeper = await setKeepAlive(Boolean(body.enabled));
@@ -966,6 +1037,7 @@ export { CodeArtsUpstreamClient } from './upstream.js';
 export { CodeArtsUsageLedger } from './usage-ledger.js';
 export { pidAlive, withRefreshLock } from './refresh-lock.js';
 export { readKeeperStatus, spawnKeeper, stopKeeper } from './keeper.js';
+export { classifyPoolFailure, CodeArtsPool } from './pool.js';
 
 export {
   buildAuthorizeUrl,

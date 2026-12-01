@@ -60,6 +60,15 @@ var USAGE_LEDGER_RETENTION_MS = 30 * 24 * 60 * 60 * 1e3;
 var WELFARE_DAY_OFFSET_MS = 8 * 60 * 60 * 1e3;
 var WELFARE_MIN_GAP_MS = 10 * 60 * 1e3;
 var OAUTH_STATE_TTL_MS = 10 * 60 * 1e3;
+var POOL_AUTH_SUSPECT_COOLDOWN_MS = 10 * 1e3;
+var POOL_CONCURRENCY_COOLDOWN_MS = 15 * 1e3;
+var POOL_CONCURRENCY_MAX_MS = 120 * 1e3;
+var POOL_RATE_LIMIT_BASE_MS = 30 * 1e3;
+var POOL_RATE_LIMIT_MAX_MS = 300 * 1e3;
+var POOL_OUT_OF_CREDIT_COOLDOWN_MS = 15 * 60 * 1e3;
+var POOL_MODEL_BUSY_COOLDOWN_MS = 45 * 1e3;
+var POOL_ERROR_BASE_MS = 3 * 1e3;
+var POOL_ERROR_MAX_MS = 24 * 1e3;
 function sortModelsByOrder(models, order) {
   const list = Array.isArray(models) ? [...models] : [];
   if (!Array.isArray(order) || order.length === 0) return list;
@@ -177,6 +186,27 @@ function accountStatusBadge(acc) {
     text: "\u25CF \u6B63\u5E38"
   };
 }
+function poolStateBadge(acc) {
+  if (acc.poolIncluded === false) {
+    return { cls: "dsm-codearts-badge dsm-codearts-badge-gray", text: "\u5DF2\u79FB\u51FA\u6C60", title: "\u4E0D\u53C2\u4E0E\u81EA\u52A8\u6545\u969C\u8F6C\u79FB\u6216\u8F6E\u6362" };
+  }
+  if (!acc.poolState) return null;
+  if (acc.poolState === "healthy") {
+    return { cls: "dsm-codearts-badge dsm-codearts-badge-green", text: "\u6C60:\u53EF\u7528", title: acc.poolSuccesses ? "\u6210\u529F " + acc.poolSuccesses + " \u6B21" : void 0 };
+  }
+  if (acc.poolState === "cooling") {
+    const leftSec = acc.poolCooldownUntil ? Math.max(1, Math.ceil((acc.poolCooldownUntil - Date.now()) / 1e3)) : 0;
+    return {
+      cls: "dsm-codearts-badge dsm-codearts-badge-amber",
+      text: "\u6C60:\u51B7\u5374" + (leftSec > 0 ? " " + leftSec + "s" : ""),
+      title: acc.poolReason || acc.poolLastError || void 0
+    };
+  }
+  if (acc.poolState === "out-of-credit") {
+    return { cls: "dsm-codearts-badge dsm-codearts-badge-amber", text: "\u6C60:\u79EF\u5206\u8017\u5C3D", title: acc.poolReason || void 0 };
+  }
+  return { cls: "dsm-codearts-badge dsm-codearts-badge-red", text: "\u6C60:\u5DF2\u6392\u9664", title: acc.poolReason || acc.poolLastError || void 0 };
+}
 function AccountPanel(props) {
   const { snapshot, apiFetch: apiFetch2, onUpdate } = props;
   const [busy, setBusy] = (0, import_react.useState)();
@@ -284,6 +314,40 @@ function AccountPanel(props) {
       return "\u6279\u91CF\u9886\u53D6\u5B8C\u6210\uFF1A" + ok + "/" + (res.outcomes || []).length + " \u6210\u529F";
     });
   };
+  const pool = snapshot.pool;
+  const poolEnabled = snapshot.capabilities.poolFailoverEnabled;
+  const poolStrategy = snapshot.capabilities.poolRotationStrategy ?? "priority";
+  const signableAccounts = snapshot.accounts.filter((a) => a.loginType !== "web-cookie");
+  const savePoolPatch = async (patch, msg) => {
+    await runAction("poolSave", async () => {
+      const res = await apiFetch2("/pool/save", {
+        method: "POST",
+        body: JSON.stringify(patch)
+      });
+      onUpdate(res.snapshot);
+      return msg;
+    });
+  };
+  const movePoolAccount = async (accountId, delta) => {
+    const currentOrder = signableAccounts.map((a) => a.id);
+    const idx = currentOrder.indexOf(accountId);
+    const target = idx + delta;
+    if (idx < 0 || target < 0 || target >= currentOrder.length) return;
+    const nextOrder = [...currentOrder];
+    const [moved] = nextOrder.splice(idx, 1);
+    nextOrder.splice(target, 0, moved);
+    await savePoolPatch({ poolOrder: nextOrder }, "\u5DF2\u66F4\u65B0\u8D26\u53F7\u6C60\u4F18\u5148\u7EA7\u987A\u5E8F");
+  };
+  const togglePoolMember = async (acc) => {
+    const currentExcluded = new Set(snapshot.capabilities.poolExcludedIds ?? []);
+    const willInclude = acc.poolIncluded === false;
+    if (willInclude) currentExcluded.delete(acc.id);
+    else currentExcluded.add(acc.id);
+    await savePoolPatch(
+      { poolExcludedIds: Array.from(currentExcluded) },
+      (willInclude ? "\u5DF2\u91CD\u65B0\u52A0\u5165\u8D26\u53F7\u6C60\uFF1A" : "\u5DF2\u79FB\u51FA\u8D26\u53F7\u6C60\uFF1A") + acc.label
+    );
+  };
   const totalAvailable = summary ? summary.totalAvailable : snapshot.accounts.reduce((acc, a) => acc + (a.credits?.available ?? 0), 0);
   const totalExpiring7d = summary ? summary.totalExpiring7d : snapshot.accounts.reduce((acc, a) => acc + (a.credits?.expiring7dAmount ?? 0), 0);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-panel-stack", children: [
@@ -345,8 +409,100 @@ function AccountPanel(props) {
           )
         ] })
       ] }),
+      snapshot.accounts.length > 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-pool-bar", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-pool-left", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: "dsm-codearts-row", style: { gap: 6, cursor: "pointer" }, children: [
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+              "input",
+              {
+                type: "checkbox",
+                checked: poolEnabled,
+                disabled: !!busy,
+                onChange: (e) => {
+                  void savePoolPatch({ poolFailoverEnabled: e.target.checked }, e.target.checked ? "\u5DF2\u5F00\u542F\u591A\u8D26\u53F7\u6545\u969C\u8F6C\u79FB\u6C60" : "\u5DF2\u5173\u95ED\u591A\u8D26\u53F7\u6545\u969C\u8F6C\u79FB\u6C60");
+                }
+              }
+            ),
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { style: { fontWeight: 600 }, children: "\u591A\u8D26\u53F7\u6545\u969C\u8F6C\u79FB\u6C60" })
+          ] }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-seg", role: "group", "aria-label": "\u8F6E\u6362\u7B56\u7565", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+              "button",
+              {
+                type: "button",
+                disabled: !!busy,
+                className: "dsm-codearts-seg-btn" + (poolStrategy === "priority" ? " dsm-codearts-seg-btn-active" : ""),
+                onClick: () => {
+                  void savePoolPatch({ poolFailoverEnabled: true, poolRotationStrategy: "priority" }, "\u5DF2\u5207\u6362\u4E3A\uFF1A\u6309\u4F18\u5148\u7EA7\u987A\u5E8F\u6545\u969C\u8F6C\u79FB");
+                },
+                children: "\u4F18\u5148\u7EA7"
+              }
+            ),
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+              "button",
+              {
+                type: "button",
+                disabled: !!busy,
+                className: "dsm-codearts-seg-btn" + (poolStrategy === "round-robin" ? " dsm-codearts-seg-btn-active" : ""),
+                onClick: () => {
+                  void savePoolPatch({ poolFailoverEnabled: true, poolRotationStrategy: "round-robin" }, "\u5DF2\u5207\u6362\u4E3A\uFF1A\u5065\u5EB7\u8D26\u53F7\u8F6E\u6362 (Round-Robin)");
+                },
+                children: "\u8F6E\u6362"
+              }
+            )
+          ] }),
+          pool ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsm-codearts-sub", children: [
+            "\u53EF\u7528 ",
+            pool.healthyCount,
+            "/",
+            pool.totalMembers,
+            pool.coolingCount > 0 ? " \xB7 \u51B7\u5374 " + pool.coolingCount : "",
+            pool.outOfCreditCount > 0 ? " \xB7 \u8017\u5C3D " + pool.outOfCreditCount : "",
+            pool.rejectedCount > 0 ? " \xB7 \u6392\u9664 " + pool.rejectedCount : "",
+            pool.failoverCount > 0 || pool.rotationCount > 0 ? " \xB7 \u5207\u6362 " + pool.failoverCount + " / \u8F6E\u6362 " + pool.rotationCount : ""
+          ] }) : null
+        ] }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-pool-right", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+            "button",
+            {
+              type: "button",
+              className: "dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm",
+              disabled: !!busy,
+              onClick: () => runAction("poolSweep", async () => {
+                const res = await apiFetch2("/pool/sweep", {
+                  method: "POST",
+                  body: JSON.stringify({ resetTransient: false })
+                });
+                onUpdate(res.snapshot);
+                return "\u8D26\u53F7\u6C60\u5DE1\u68C0\u5B8C\u6210\uFF1A\u53EF\u7528 " + (res.summary?.healthyCount ?? 0) + "/" + (res.summary?.totalMembers ?? 0);
+              }),
+              children: busy === "poolSweep" ? "\u5DE1\u68C0\u4E2D\u2026" : "\u5DE1\u68C0\u6C60"
+            }
+          ),
+          pool && (pool.coolingCount > 0 || pool.rejectedCount > 0 || pool.outOfCreditCount > 0) ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+            "button",
+            {
+              type: "button",
+              className: "dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm",
+              disabled: !!busy,
+              onClick: () => runAction("poolReset", async () => {
+                const res = await apiFetch2("/pool/reset", {
+                  method: "POST",
+                  body: JSON.stringify({})
+                });
+                onUpdate(res.snapshot);
+                return "\u5DF2\u91CD\u7F6E\u8D26\u53F7\u6C60\u51B7\u5374\u4E0E\u6392\u9664\u72B6\u6001";
+              }),
+              children: "\u91CD\u7F6E\u51B7\u5374"
+            }
+          ) : null
+        ] })
+      ] }) : null,
       snapshot.accounts.length > 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "dsm-codearts-acc-list", children: snapshot.accounts.map((acc, idx) => {
         const st = accountStatusBadge(acc);
+        const pBadge = poolStateBadge(acc);
+        const signIdx = signableAccounts.findIndex((a) => a.id === acc.id);
         const accCredits = acc.credits ?? (acc.current ? snapshot.credits : void 0);
         const accCreditsErr = acc.creditsError ?? (acc.current ? snapshot.creditsError : void 0);
         const isPopOpen = openCreditsId === acc.id;
@@ -393,6 +549,7 @@ function AccountPanel(props) {
                 ] }),
                 acc.current ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsm-codearts-badge dsm-codearts-badge-blue", children: "\u5F53\u524D" }) : null,
                 /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: st.cls, title: st.title, children: st.text }),
+                poolEnabled && pBadge ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: pBadge.cls, title: pBadge.title, children: pBadge.text }) : null,
                 /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsm-codearts-acc-ttl", title: acc.expiresAt ? "\u8FC7\u671F\u65F6\u95F4\uFF1A" + formatExpire(acc.expiresAt) : void 0, children: [
                   "Access ",
                   formatRelativeTtl(acc.expiresAt)
@@ -427,6 +584,47 @@ function AccountPanel(props) {
                     ]
                   }
                 ) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsm-codearts-acc-ttl", title: accCreditsErr || void 0, children: accCreditsErr ? "\u79EF\u5206\u8BFB\u53D6\u5931\u8D25" : "\u6682\u65E0\u79EF\u5206" }),
+                acc.loginType !== "web-cookie" && signableAccounts.length > 1 ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+                  /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+                    "button",
+                    {
+                      type: "button",
+                      className: "dsm-codearts-icon-btn",
+                      title: "\u4E0A\u79FB\u4F18\u5148\u7EA7",
+                      disabled: !!busy || signIdx <= 0,
+                      onClick: () => {
+                        void movePoolAccount(acc.id, -1);
+                      },
+                      children: "\u2191"
+                    }
+                  ),
+                  /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+                    "button",
+                    {
+                      type: "button",
+                      className: "dsm-codearts-icon-btn",
+                      title: "\u4E0B\u79FB\u4F18\u5148\u7EA7",
+                      disabled: !!busy || signIdx < 0 || signIdx >= signableAccounts.length - 1,
+                      onClick: () => {
+                        void movePoolAccount(acc.id, 1);
+                      },
+                      children: "\u2193"
+                    }
+                  ),
+                  /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+                    "button",
+                    {
+                      type: "button",
+                      className: "dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm",
+                      title: acc.poolIncluded === false ? "\u91CD\u65B0\u52A0\u5165\u6545\u969C\u8F6C\u79FB\u6C60" : "\u6682\u65F6\u79FB\u51FA\u6545\u969C\u8F6C\u79FB\u6C60",
+                      disabled: !!busy,
+                      onClick: () => {
+                        void togglePoolMember(acc);
+                      },
+                      children: acc.poolIncluded === false ? "\u5165\u6C60" : "\u51FA\u6C60"
+                    }
+                  )
+                ] }) : null,
                 /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
                   "button",
                   {
@@ -967,6 +1165,7 @@ function CapabilitiesPanel(props) {
   const [sidebarEnabled, setSidebarEnabled] = (0, import_react2.useState)(caps.sidebarPanelEnabled);
   const [stripHarnessIdentity, setStripHarnessIdentity] = (0, import_react2.useState)(caps.stripHarnessIdentity);
   const [poolFailoverEnabled, setPoolFailoverEnabled] = (0, import_react2.useState)(caps.poolFailoverEnabled);
+  const [poolRotationStrategy, setPoolRotationStrategy] = (0, import_react2.useState)(caps.poolRotationStrategy ?? "priority");
   const [autoClaim, setAutoClaim] = (0, import_react2.useState)(caps.autoClaim);
   const [keepAliveDaemon, setKeepAliveDaemon] = (0, import_react2.useState)(caps.keepAliveDaemon);
   const [baseUrl, setBaseUrl] = (0, import_react2.useState)(caps.baseUrl);
@@ -986,6 +1185,7 @@ function CapabilitiesPanel(props) {
     setSidebarEnabled(caps.sidebarPanelEnabled);
     setStripHarnessIdentity(caps.stripHarnessIdentity);
     setPoolFailoverEnabled(caps.poolFailoverEnabled);
+    setPoolRotationStrategy(caps.poolRotationStrategy ?? "priority");
     setAutoClaim(caps.autoClaim);
     setKeepAliveDaemon(caps.keepAliveDaemon);
     setBaseUrl(caps.baseUrl);
@@ -1029,6 +1229,7 @@ function CapabilitiesPanel(props) {
           pollIntervalSec: Number(pollIntervalSec) || 300,
           stripHarnessIdentity,
           poolFailoverEnabled,
+          poolRotationStrategy,
           autoClaim,
           keepAliveDaemon,
           baseUrl,
@@ -1160,9 +1361,24 @@ function CapabilitiesPanel(props) {
             }
           ),
           /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("span", { className: "dsm-codearts-pref-copy", children: [
-            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dsm-codearts-pref-label", children: "\u591A\u8D26\u53F7\u987A\u5E8F\u914D\u7F6E\uFF08\u4E0D\u8DE8\u8D26\u53F7\u590D\u7528\u4F1A\u8BDD ID\uFF09" }),
-            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dsm-codearts-pref-hint", children: "\u6BCF\u4E2A\u8D26\u53F7\u4ECD\u4E25\u683C\u4F7F\u7528\u5BBF\u4E3B\u4E3A\u5176\u72EC\u7ACB\u5F00\u542F\u7684 User-Session-Id\uFF0C\u7EDD\u4E0D\u8DE8\u8D26\u53F7\u5171\u4EAB\u69FD\u4F4D\u3002" })
+            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dsm-codearts-pref-label", children: "\u542F\u7528\u591A\u8D26\u53F7\u6545\u969C\u8F6C\u79FB\u6C60\uFF08\u4E0D\u8DE8\u8D26\u53F7\u590D\u7528\u4F1A\u8BDD ID\uFF09" }),
+            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dsm-codearts-pref-hint", children: "\u6309\u5065\u5EB7 / \u51B7\u5374 / \u79EF\u5206\u72B6\u6001\u81EA\u52A8\u5207\u53F7\uFF0C\u652F\u6301 429 \u5E76\u53D1\u69FD\u9000\u907F\u4E0E\u6A21\u578B\u7EA7\u907F\u8BA9\uFF1B\u6BCF\u4E2A\u8D26\u53F7\u72EC\u7ACB\u4F7F\u7528 User-Session-Id\uFF0C\u7EDD\u4E0D\u8DE8\u8D26\u53F7\u5171\u4EAB\u69FD\u4F4D\u3002" })
           ] })
+        ] }),
+        /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dsm-codearts-row", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dsm-codearts-sub", children: "\u8D26\u53F7\u6C60\u8C03\u5EA6\u7B56\u7565\uFF1A" }),
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)(
+            "select",
+            {
+              className: "dsm-codearts-select",
+              value: poolRotationStrategy,
+              onChange: (e) => setPoolRotationStrategy(e.target.value === "round-robin" ? "round-robin" : "priority"),
+              children: [
+                /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("option", { value: "priority", children: "\u6309\u4F18\u5148\u7EA7\u987A\u5E8F\uFF08\u4E3B\u53F7\u5F02\u5E38\u624D\u5207\u6362\uFF09" }),
+                /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("option", { value: "round-robin", children: "\u5065\u5EB7\u8D26\u53F7\u8F6E\u6362\uFF08Round-Robin\uFF09" })
+              ]
+            }
+          )
         ] }),
         /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("label", { className: "dsm-codearts-pref", children: [
           /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(
@@ -1301,6 +1517,10 @@ function DiagPanel(props) {
           " / ",
           snapshot.models.length
         ] })
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsm-codearts-diag-row", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsm-codearts-diag-label", children: "\u591A\u8D26\u53F7\u6545\u969C\u8F6C\u79FB\u6C60" }),
+        /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsm-codearts-diag-mono", children: snapshot.pool ? (snapshot.pool.enabled ? "\u5DF2\u542F\u7528" : "\u672A\u542F\u7528") + " \xB7 \u7B56\u7565 " + (snapshot.pool.strategy === "round-robin" ? "Round-Robin \u8F6E\u6362" : "\u4F18\u5148\u7EA7\u987A\u5E8F") + " \xB7 \u5065\u5EB7 " + snapshot.pool.healthyCount + "/" + snapshot.pool.totalMembers + " \xB7 \u51B7\u5374 " + snapshot.pool.coolingCount + " \xB7 \u8017\u5C3D " + snapshot.pool.outOfCreditCount + " \xB7 \u6392\u9664 " + snapshot.pool.rejectedCount + " \xB7 \u5207\u6362 " + snapshot.pool.failoverCount + " \u6B21 / \u8F6E\u6362 " + snapshot.pool.rotationCount + " \u6B21" + (snapshot.pool.lastSweepAtMs ? " \xB7 \u5DE1\u68C0 " + new Date(snapshot.pool.lastSweepAtMs).toLocaleTimeString() : "") : "\u672A\u77E5" })
       ] }),
       /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsm-codearts-diag-row", children: [
         /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsm-codearts-diag-label", children: "\u7EED\u671F\u5B88\u62A4\u8FDB\u7A0B" }),
@@ -1994,7 +2214,17 @@ var CODEARTS_CARD_CSS = [
   ".dsm-codearts-model-row-drop-after{box-shadow:inset 0 -2px 0 var(--dsw-alias-brand-primary,#5686fe)}",
   ".dsm-codearts-drag-handle{display:inline-flex;align-items:center;justify-content:center;width:18px;height:22px;flex:none;cursor:grab;user-select:none;color:var(--dsw-alias-label-tertiary,#888);font-size:13px;line-height:1;letter-spacing:-1px;border-radius:4px}",
   ".dsm-codearts-drag-handle:hover{color:var(--dsw-alias-label-primary,#e6e6e6);background:rgba(127,127,127,.14)}",
-  ".dsm-codearts-drag-handle:active{cursor:grabbing}"
+  ".dsm-codearts-drag-handle:active{cursor:grabbing}",
+  ".dsm-codearts-pool-bar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:7px 10px;border-radius:8px;background:var(--dsw-alias-bg-layer-2,rgba(127,127,127,.07));border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.18));margin-bottom:8px;font-size:12px}",
+  ".dsm-codearts-pool-left{display:flex;align-items:center;flex-wrap:wrap;gap:8px}",
+  ".dsm-codearts-pool-right{display:flex;align-items:center;flex-wrap:wrap;gap:6px}",
+  ".dsm-codearts-seg{display:inline-flex;align-items:center;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.26));border-radius:6px;overflow:hidden}",
+  ".dsm-codearts-seg-btn{padding:2px 8px;border:0;background:transparent;color:var(--dsw-alias-label-secondary,#a1a1aa);font-size:11px;cursor:pointer;line-height:18px}",
+  ".dsm-codearts-seg-btn:hover{color:var(--dsw-alias-label-primary,#e6e6e6);background:rgba(127,127,127,.1)}",
+  ".dsm-codearts-seg-btn-active{background:var(--dsw-alias-brand-primary,#5686fe);color:#fff !important}",
+  ".dsm-codearts-icon-btn{padding:2px 6px;border-radius:5px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.24));background:transparent;color:var(--dsw-alias-label-secondary,#a1a1aa);font-size:11px;line-height:16px;cursor:pointer}",
+  ".dsm-codearts-icon-btn:hover:not(:disabled){color:var(--dsw-alias-label-primary,#e6e6e6);background:rgba(127,127,127,.12)}",
+  ".dsm-codearts-icon-btn:disabled{opacity:.38;cursor:not-allowed}"
 ].join("\n");
 
 // src/client/CodeArtsCard.tsx

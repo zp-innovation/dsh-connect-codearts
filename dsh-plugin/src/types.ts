@@ -1,4 +1,6 @@
 export type CodeArtsTabKey = 'account' | 'models' | 'capabilities' | 'diag';
+export type CodeArtsPoolStrategy = 'priority' | 'round-robin';
+export type CodeArtsPoolAccountState = 'healthy' | 'cooling' | 'out-of-credit' | 'rejected';
 
 export interface CodeArtsPublicAccount {
   id: string;
@@ -24,6 +26,15 @@ export interface CodeArtsPublicAccount {
   usedStreak?: number;
   updatedAt?: number;
   current: boolean;
+  poolIncluded?: boolean;
+  poolPriority?: number;
+  poolState?: CodeArtsPoolAccountState;
+  poolReason?: string | null;
+  poolCooldownUntil?: number | null;
+  poolFailures?: number;
+  poolSuccesses?: number;
+  poolLastUsedAt?: number | null;
+  poolLastError?: string | null;
   credits?: CodeArtsUsageSnapshot;
   creditsError?: string;
 }
@@ -107,6 +118,21 @@ export interface CodeArtsUsageLedgerSummary {
   byModel: Array<{ model: string; requests: number; totalTokens: number; avgTtftMs?: number }>;
 }
 
+export interface CodeArtsPoolSummary {
+  enabled: boolean;
+  strategy: CodeArtsPoolStrategy;
+  totalMembers: number;
+  healthyCount: number;
+  coolingCount: number;
+  outOfCreditCount: number;
+  rejectedCount: number;
+  excludedCount: number;
+  nextAccountId?: string;
+  lastSweepAtMs?: number;
+  failoverCount: number;
+  rotationCount: number;
+}
+
 export interface CodeArtsKeeperStatus {
   enabled: boolean;
   alive: boolean;
@@ -170,6 +196,9 @@ export interface CodeArtsCapabilities {
   iconStyle: 'color' | 'mono';
   stripHarnessIdentity: boolean;
   poolFailoverEnabled: boolean;
+  poolRotationStrategy: CodeArtsPoolStrategy;
+  poolOrder: string[];
+  poolExcludedIds: string[];
   autoClaim: boolean;
   keepAliveDaemon: boolean;
   baseUrl: string;
@@ -201,6 +230,7 @@ export interface CodeArtsSnapshot {
   creditsSummary?: CodeArtsCreditsSummary;
   usageLedger?: CodeArtsUsageLedgerSummary;
   keeper?: CodeArtsKeeperStatus;
+  pool?: CodeArtsPoolSummary;
   models: CodeArtsPublicModel[];
   visibleModelIds: string[];
   visibleModelsExplicit: boolean;

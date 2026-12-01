@@ -39,6 +39,15 @@ var OAUTH_PLUGIN_NAME = "snap_AIIDE";
 var OAUTH_PLUGIN_VERSION = "5.2.0";
 var OAUTH_TOKEN_PATH = "/v1/oauth2/tokens";
 var OAUTH_STATE_TTL_MS = 10 * 60 * 1e3;
+var POOL_AUTH_SUSPECT_COOLDOWN_MS = 10 * 1e3;
+var POOL_CONCURRENCY_COOLDOWN_MS = 15 * 1e3;
+var POOL_CONCURRENCY_MAX_MS = 120 * 1e3;
+var POOL_RATE_LIMIT_BASE_MS = 30 * 1e3;
+var POOL_RATE_LIMIT_MAX_MS = 300 * 1e3;
+var POOL_OUT_OF_CREDIT_COOLDOWN_MS = 15 * 60 * 1e3;
+var POOL_MODEL_BUSY_COOLDOWN_MS = 45 * 1e3;
+var POOL_ERROR_BASE_MS = 3 * 1e3;
+var POOL_ERROR_MAX_MS = 24 * 1e3;
 
 // src/keeper.ts
 import { dirname as dirname3, join as join3 } from "node:path";

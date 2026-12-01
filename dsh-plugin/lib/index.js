@@ -866,6 +866,7 @@ defineMethod("transform", [
 
 // src/adapter.ts
 import { randomUUID as randomUUID2 } from "node:crypto";
+import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 
 // src/constants.ts
@@ -940,6 +941,16 @@ var OAUTH_PLUGIN_VERSION = "5.2.0";
 var OAUTH_REDIRECT_PATH = "/oauth/callback";
 var OAUTH_TOKEN_PATH = "/v1/oauth2/tokens";
 var OAUTH_STATE_TTL_MS = 10 * 60 * 1e3;
+var POOL_FAILOVER_GAP_MS = 250;
+var POOL_AUTH_SUSPECT_COOLDOWN_MS = 10 * 1e3;
+var POOL_CONCURRENCY_COOLDOWN_MS = 15 * 1e3;
+var POOL_CONCURRENCY_MAX_MS = 120 * 1e3;
+var POOL_RATE_LIMIT_BASE_MS = 30 * 1e3;
+var POOL_RATE_LIMIT_MAX_MS = 300 * 1e3;
+var POOL_OUT_OF_CREDIT_COOLDOWN_MS = 15 * 60 * 1e3;
+var POOL_MODEL_BUSY_COOLDOWN_MS = 45 * 1e3;
+var POOL_ERROR_BASE_MS = 3 * 1e3;
+var POOL_ERROR_MAX_MS = 24 * 1e3;
 function sortModelsByOrder(models, order) {
   const list = Array.isArray(models) ? [...models] : [];
   if (!Array.isArray(order) || order.length === 0) return list;
@@ -2492,6 +2503,21 @@ function stripThinking(messages, includeCurrent = false) {
 function deriveSessionId(chatId) {
   return sha256Hex("codearts-session:" + chatId).slice(0, 32);
 }
+function sleepWithSignal(ms, signal) {
+  if (!ms || ms <= 0) return Promise.resolve();
+  if (signal?.aborted) return Promise.resolve();
+  return new Promise((resolve2) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener?.("abort", onAbort);
+      resolve2();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve2();
+    };
+    signal?.addEventListener?.("abort", onAbort, { once: true });
+  });
+}
 function shortenToolName(name2) {
   const raw = String(name2 ?? "tool");
   return raw.length > 64 ? "t_" + sha256Hex(raw).slice(0, 16) : raw;
@@ -2566,12 +2592,13 @@ function openUpstreamStream(targetUrl, headerRecord, body, signal) {
   return new Promise((resolve2, reject) => {
     const url = new URL(targetUrl);
     const headers = { ...headerRecord, "content-length": String(Buffer.byteLength(body, "utf8")) };
-    const req = httpsRequest(
+    const transport = url.protocol === "http:" ? httpRequest : httpsRequest;
+    const req = transport(
       {
         method: "POST",
         protocol: url.protocol,
         hostname: url.hostname,
-        port: url.port || 443,
+        port: url.port || (url.protocol === "http:" ? 80 : 443),
         path: url.pathname + url.search,
         headers,
         ...signal ? { signal } : {}
@@ -2608,6 +2635,7 @@ var CodeArtsAdapter = class {
     this.options = options;
     this.models = [];
     this.usageLedger = options.usageLedger;
+    this.pool = options.pool;
   }
   recordLedger(entry) {
     try {
@@ -2693,27 +2721,48 @@ var CodeArtsAdapter = class {
   async *stream(options) {
     const prefs = this.prefs();
     const explicitCredential = options.credential;
-    const candidates = explicitCredential ? [explicitCredential] : this.client.store.orderedAccounts(prefs.poolFailoverEnabled === true);
+    const candidates = explicitCredential ? [explicitCredential] : this.pool ? this.pool.selectCandidates({ modelId: options.model, advanceCursor: options.purpose !== "probe" }) : this.client.store.orderedAccounts(prefs.poolFailoverEnabled === true);
     const seenAccountIds = /* @__PURE__ */ new Set();
     let lastError;
+    let attemptIndex = 0;
     for (const candidate of candidates) {
+      if (options.signal?.aborted) break;
       const candidateId = candidate?.id || sessionIdentityOf(candidate);
       if (!candidateId || seenAccountIds.has(candidateId)) continue;
       seenAccountIds.add(candidateId);
+      if (attemptIndex > 0) {
+        this.pool?.recordFailover();
+        await sleepWithSignal(POOL_FAILOVER_GAP_MS, options.signal);
+        if (options.signal?.aborted) break;
+      }
+      attemptIndex += 1;
+      this.pool?.recordAttempt(candidateId);
+      let emittedVisible = false;
       try {
-        for await (const chunk of this.streamOnce(options, candidate)) yield chunk;
+        for await (const chunk of this.streamOnce(options, candidate, {
+          onVisible: () => {
+            emittedVisible = true;
+          }
+        })) {
+          yield chunk;
+        }
+        this.pool?.recordSuccess(candidateId, options.model);
         return;
       } catch (error) {
         lastError = error;
+        if (options.signal?.aborted || emittedVisible) {
+          throw error;
+        }
+        const outcome = this.pool?.recordFailure(candidateId, options.model, error, error?.statusCode);
         const message = safeErrorMessage(error);
-        const credentialFailure = /needsRelogin|refresh|STS\d|APIG\.030|invalid_grant|DPoP|签名/i.test(message);
-        const mayContinue = credentialFailure || prefs.poolFailoverEnabled === true && candidates.length > 1;
-        if (!mayContinue || seenAccountIds.size >= candidates.length) break;
+        const credentialFailure = outcome?.kind === "rejected" || outcome?.kind === "auth-suspect" || /needsRelogin|refresh|STS\d|APIG\.030|invalid_grant|DPoP|签名/i.test(message);
+        const mayContinue = (prefs.poolFailoverEnabled === true || credentialFailure) && seenAccountIds.size < candidates.length;
+        if (!mayContinue) break;
       }
     }
     throw lastError ?? new Error("CodeArts \u65E0\u53EF\u7528\u8D26\u53F7");
   }
-  async *streamOnce(options, candidate) {
+  async *streamOnce(options, candidate, hooks = {}) {
     const resolved = await this.resolveModel(PROVIDER, options.model);
     const callOptions = { ...options };
     const requestedEffort = normalizeEffortId(firstDefinedValue(
@@ -2724,144 +2773,179 @@ var CodeArtsAdapter = class {
     )) || normalizeEffortId(callOptions.enable_thinking === false ? "none" : resolved.reasoning?.defaultEffort);
     if (requestedEffort) callOptions.reasoning_effort = requestedEffort;
     const payload = buildUpstreamPayload(callOptions, resolved);
-    const credential = candidate?.accessKeyId ? candidate : await this.client.store.ensure(candidate?.id);
-    const startedAtMs = Date.now();
-    const ledgerPurpose = typeof options.purpose === "string" && options.purpose ? options.purpose : void 0;
-    let ttftMs;
-    let usageInfo;
-    let firstChunkSeen = false;
-    let sawContent = false;
-    let sawDone = false;
-    const sessionIdentity = sessionIdentityOf(credential);
-    const endpoint = this.client.baseUrl + CHAT_PATH;
-    const headers = [
-      ["Content-Type", "application/json"],
-      ["Accept", "text/event-stream"],
-      ["client_version", "Vscode_" + UPSTREAM_PLUGIN_VERSION],
-      ["Agent-Type", "ChatAgent"],
-      ["X-Language", UPSTREAM_LANGUAGE],
-      ["is_confidential", "false"],
-      ["plugin-name", UPSTREAM_PLUGIN_NAME],
-      ["plugin-version", UPSTREAM_PLUGIN_VERSION],
-      ["model-id", resolved.id],
-      ["model-name", resolved.name],
-      ["x-model-id", resolved.id]
-    ];
-    if (resolved.benefit || resolved.source === "benefit") headers.push(["maas_type", "benefit"]);
-    if (this.options.stripHarnessIdentity !== false) headers.push(["user-agent", "CodeArts-DSH/" + PLUGIN_VERSION]);
-    const chatId = String(callOptions.chatId ?? callOptions.chat_id ?? callOptions.sessionId ?? callOptions.conversationId ?? "") || "dsh-" + randomUUID2();
-    const hostSessionId = await this.client.openSession({ identity: sessionIdentity, model: resolved.id, chatId });
-    const sessionId = hostSessionId || deriveSessionId(chatId);
-    headers.push(["User-Session-Id", sessionId]);
-    headers.push(["Session-Id", sessionId]);
-    headers.push(["Chat-Id", chatId]);
-    const body = JSON.stringify(payload);
-    if (Buffer.byteLength(body, "utf8") > MAX_REQUEST_BYTES) {
-      await this.client.closeSession({ sessionId, identity: sessionIdentity });
-      throw new Error("CodeArts \u5BF9\u8BDD\u8BF7\u6C42\u8D85\u8FC7 6 MiB");
-    }
-    const signingHeaders = headers.filter(([key]) => !["Chat-Id", "Session-Id", "User-Session-Id"].includes(key));
-    const signed = signRequest("POST", endpoint, signingHeaders, body, credential, false);
-    const outgoingHeaders = new Headers(Object.fromEntries(signed));
-    outgoingHeaders.set("User-Session-Id", sessionId);
-    outgoingHeaders.set("Session-Id", sessionId);
-    outgoingHeaders.set("Chat-Id", chatId);
-    if (this.options.stripHarnessIdentity === false) {
-      outgoingHeaders.set("user-agent", options.headers?.["user-agent"] ?? options.headers?.["User-Agent"] ?? "CodeArts-DSH/" + PLUGIN_VERSION);
-    }
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), STREAM_IDLE_TIMEOUT_MS);
-    let response;
-    try {
-      response = await openUpstreamStream(endpoint, Object.fromEntries(outgoingHeaders), body, controller.signal);
-      const status = Number(response.statusCode ?? 0);
-      if (status < 200 || status >= 300) {
-        const text = safeErrorMessage(new Error(await readStreamText(response))).slice(0, 8192);
-        throw new Error("CodeArts \u5BF9\u8BDD\u63A5\u53E3\u8FD4\u56DE HTTP " + status + "\uFF1A" + text);
+    let credential = options.credential ? candidate : await this.client.store.ensure(candidate?.id);
+    const accountId = credential?.id || candidate?.id || sessionIdentityOf(credential);
+    for (let authAttempt = 0; authAttempt < 2; authAttempt += 1) {
+      const startedAtMs = Date.now();
+      const ledgerPurpose = typeof options.purpose === "string" && options.purpose ? options.purpose : void 0;
+      let ttftMs;
+      let usageInfo;
+      let firstChunkSeen = false;
+      let sawContent = false;
+      let sawDone = false;
+      let emittedThisAttempt = false;
+      const sessionIdentity = sessionIdentityOf(credential);
+      const endpoint = this.client.baseUrl + CHAT_PATH;
+      const headers = [
+        ["Content-Type", "application/json"],
+        ["Accept", "text/event-stream"],
+        ["client_version", "Vscode_" + UPSTREAM_PLUGIN_VERSION],
+        ["Agent-Type", "ChatAgent"],
+        ["X-Language", UPSTREAM_LANGUAGE],
+        ["is_confidential", "false"],
+        ["plugin-name", UPSTREAM_PLUGIN_NAME],
+        ["plugin-version", UPSTREAM_PLUGIN_VERSION],
+        ["model-id", resolved.id],
+        ["model-name", resolved.name],
+        ["x-model-id", resolved.id]
+      ];
+      if (resolved.benefit || resolved.source === "benefit") headers.push(["maas_type", "benefit"]);
+      if (this.options.stripHarnessIdentity !== false) headers.push(["user-agent", "CodeArts-DSH/" + PLUGIN_VERSION]);
+      const chatId = String(callOptions.chatId ?? callOptions.chat_id ?? callOptions.sessionId ?? callOptions.conversationId ?? "") || "dsh-" + randomUUID2();
+      const hostSessionId = await this.client.openSession({ identity: sessionIdentity, model: resolved.id, chatId });
+      const sessionId = hostSessionId || deriveSessionId(chatId);
+      headers.push(["User-Session-Id", sessionId]);
+      headers.push(["Session-Id", sessionId]);
+      headers.push(["Chat-Id", chatId]);
+      const body = JSON.stringify(payload);
+      if (Buffer.byteLength(body, "utf8") > MAX_REQUEST_BYTES) {
+        await this.client.closeSession({ sessionId, identity: sessionIdentity });
+        throw new Error("CodeArts \u5BF9\u8BDD\u8BF7\u6C42\u8D85\u8FC7 6 MiB");
       }
-      if (/text\/html/i.test(String(response.headers["content-type"] ?? ""))) {
-        throw new Error("CodeArts \u4E0A\u6E38\u8FD4\u56DE\u4E86 HTML \u9875\u9762");
+      const signingHeaders = headers.filter(([key]) => !["Chat-Id", "Session-Id", "User-Session-Id"].includes(key));
+      const signed = signRequest("POST", endpoint, signingHeaders, body, credential, false);
+      const outgoingHeaders = new Headers(Object.fromEntries(signed));
+      outgoingHeaders.set("User-Session-Id", sessionId);
+      outgoingHeaders.set("Session-Id", sessionId);
+      outgoingHeaders.set("Chat-Id", chatId);
+      if (this.options.stripHarnessIdentity === false) {
+        outgoingHeaders.set("user-agent", options.headers?.["user-agent"] ?? options.headers?.["User-Agent"] ?? "CodeArts-DSH/" + PLUGIN_VERSION);
       }
-      const decoder = new TextDecoder();
-      let buffer = "";
-      let metadataEvents = 0;
-      let metadataBytes = 0;
-      for await (const value of response) {
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split(/\r?\n/);
-        buffer = lines.pop() ?? "";
-        for (const line of lines) {
-          if (!line.startsWith("data:")) continue;
-          const raw = line.slice(5).trim();
-          if (!raw) continue;
-          if (raw === "[DONE]") {
-            sawDone = true;
-            continue;
+      const controller = new AbortController();
+      const onExternalAbort = () => controller.abort();
+      options.signal?.addEventListener?.("abort", onExternalAbort, { once: true });
+      const timer = setTimeout(() => controller.abort(), STREAM_IDLE_TIMEOUT_MS);
+      let response;
+      let shouldRetryAuth = false;
+      try {
+        response = await openUpstreamStream(endpoint, Object.fromEntries(outgoingHeaders), body, controller.signal);
+        const status = Number(response.statusCode ?? 0);
+        if (status < 200 || status >= 300) {
+          const text = safeErrorMessage(new Error(await readStreamText(response))).slice(0, 8192);
+          if (authAttempt === 0 && (status === 401 || status === 403) && !options.credential && typeof this.client.store?.refresh === "function" && this.client.store?.canRefresh?.(credential)) {
+            shouldRetryAuth = true;
+          } else {
+            const err = new Error("CodeArts \u5BF9\u8BDD\u63A5\u53E3\u8FD4\u56DE HTTP " + status + "\uFF1A" + text);
+            err.statusCode = status;
+            throw err;
           }
-          let event;
-          try {
-            event = JSON.parse(raw);
-          } catch {
-            continue;
+        }
+        if (!shouldRetryAuth) {
+          if (/text\/html/i.test(String(response.headers["content-type"] ?? ""))) {
+            throw new Error("CodeArts \u4E0A\u6E38\u8FD4\u56DE\u4E86 HTML \u9875\u9762");
           }
-          if (!firstChunkSeen) {
-            firstChunkSeen = true;
-            ttftMs = Math.max(1, Date.now() - startedAtMs);
-          }
-          if (!sawContent) {
-            metadataEvents += 1;
-            metadataBytes += Buffer.byteLength(raw, "utf8");
-            if (metadataEvents > 128 || metadataBytes > 64 * 1024) {
-              throw new Error("CodeArts \u4E0A\u6E38\u5728\u7ED9\u51FA\u5185\u5BB9\u524D\u5DF2\u53D1\u9001\u8D85\u8FC7 64 KiB \u7684\u5143\u6570\u636E");
-            }
-          }
-          const delta = event?.choices?.[0]?.delta ?? {};
-          if (typeof delta.content === "string" && delta.content) {
-            sawContent = true;
-            yield { type: "text", text: delta.content };
-          }
-          if (typeof delta.reasoning_content === "string" && delta.reasoning_content) {
-            sawContent = true;
-            yield { type: "reasoning", text: delta.reasoning_content };
-          }
-          if (Array.isArray(delta.tool_calls)) {
-            for (const call of delta.tool_calls.slice(0, MAX_TOOL_CALLS)) {
-              const args = typeof call.function?.arguments === "string" ? call.function.arguments : "";
-              if (call.function?.name || args) {
+          const decoder = new TextDecoder();
+          let buffer = "";
+          let metadataEvents = 0;
+          let metadataBytes = 0;
+          for await (const value of response) {
+            buffer += decoder.decode(value, { stream: true });
+            const lines = buffer.split(/\r?\n/);
+            buffer = lines.pop() ?? "";
+            for (const line of lines) {
+              if (!line.startsWith("data:")) continue;
+              const raw = line.slice(5).trim();
+              if (!raw) continue;
+              if (raw === "[DONE]") {
+                sawDone = true;
+                continue;
+              }
+              let event;
+              try {
+                event = JSON.parse(raw);
+              } catch {
+                continue;
+              }
+              if (!firstChunkSeen) {
+                firstChunkSeen = true;
+                ttftMs = Math.max(1, Date.now() - startedAtMs);
+              }
+              if (!sawContent) {
+                metadataEvents += 1;
+                metadataBytes += Buffer.byteLength(raw, "utf8");
+                if (metadataEvents > 128 || metadataBytes > 64 * 1024) {
+                  throw new Error("CodeArts \u4E0A\u6E38\u5728\u7ED9\u51FA\u5185\u5BB9\u524D\u5DF2\u53D1\u9001\u8D85\u8FC7 64 KiB \u7684\u5143\u6570\u636E");
+                }
+              }
+              const delta = event?.choices?.[0]?.delta ?? {};
+              if (typeof delta.content === "string" && delta.content) {
                 sawContent = true;
-                yield { type: "tool-call", id: call.id || randomUUID2(), name: call.function?.name ?? "", arguments: args };
+                if (!emittedThisAttempt) {
+                  emittedThisAttempt = true;
+                  hooks.onVisible?.();
+                }
+                yield { type: "text", text: delta.content };
+              }
+              if (typeof delta.reasoning_content === "string" && delta.reasoning_content) {
+                sawContent = true;
+                if (!emittedThisAttempt) {
+                  emittedThisAttempt = true;
+                  hooks.onVisible?.();
+                }
+                yield { type: "reasoning", text: delta.reasoning_content };
+              }
+              if (Array.isArray(delta.tool_calls)) {
+                for (const call of delta.tool_calls.slice(0, MAX_TOOL_CALLS)) {
+                  const args = typeof call.function?.arguments === "string" ? call.function.arguments : "";
+                  if (call.function?.name || args) {
+                    sawContent = true;
+                    if (!emittedThisAttempt) {
+                      emittedThisAttempt = true;
+                      hooks.onVisible?.();
+                    }
+                    yield { type: "tool-call", id: call.id || randomUUID2(), name: call.function?.name ?? "", arguments: args };
+                  }
+                }
+              }
+              if (event?.usage) {
+                usageInfo = event.usage;
+                yield { type: "usage", usage: event.usage };
               }
             }
           }
-          if (event?.usage) {
-            usageInfo = event.usage;
-            yield { type: "usage", usage: event.usage };
-          }
+          if (!sawContent) throw new Error("CodeArts \u4E0A\u6E38\u6D41\u7ED3\u675F\u4F46\u672A\u8FD4\u56DE\u4EFB\u4F55\u5185\u5BB9\uFF08\u7A7A\u56DE\u7B54\u6309\u5931\u8D25\u5904\u7406\uFF0C\u4EE5\u4FBF\u6362\u8D26\u53F7\u91CD\u8BD5\uFF09");
+          if (!sawDone) throw new Error("CodeArts \u4E0A\u6E38\u6D41\u5728 [DONE] \u524D\u4E2D\u65AD");
+          return;
+        }
+      } catch (error) {
+        const wrapped = new Error(safeErrorMessage(error));
+        if (error?.statusCode !== void 0) wrapped.statusCode = error.statusCode;
+        throw wrapped;
+      } finally {
+        clearTimeout(timer);
+        options.signal?.removeEventListener?.("abort", onExternalAbort);
+        try {
+          await this.client.closeSession({ sessionId, identity: sessionIdentity });
+        } catch {
+        }
+        if (!shouldRetryAuth) {
+          const usage = usageInfo ?? {};
+          this.recordLedger({
+            atMs: startedAtMs,
+            accountId,
+            model: resolved.id,
+            ...ledgerPurpose ? { purpose: ledgerPurpose } : {},
+            ok: sawDone && (sawContent || usageInfo != null),
+            promptTokens: finiteNumber(usage.prompt_tokens, 0),
+            completionTokens: finiteNumber(usage.completion_tokens, 0),
+            cachedTokens: finiteNumber(usage.prompt_tokens_details?.cached_tokens, 0),
+            reasoningTokens: finiteNumber(usage.completion_tokens_details?.reasoning_tokens, 0),
+            ttftMs
+          });
         }
       }
-      if (!sawContent) throw new Error("CodeArts \u4E0A\u6E38\u6D41\u7ED3\u675F\u4F46\u672A\u8FD4\u56DE\u4EFB\u4F55\u5185\u5BB9\uFF08\u7A7A\u56DE\u7B54\u6309\u5931\u8D25\u5904\u7406\uFF0C\u4EE5\u4FBF\u6362\u8D26\u53F7\u91CD\u8BD5\uFF09");
-      if (!sawDone) throw new Error("CodeArts \u4E0A\u6E38\u6D41\u5728 [DONE] \u524D\u4E2D\u65AD");
-    } catch (error) {
-      throw new Error(safeErrorMessage(error));
-    } finally {
-      clearTimeout(timer);
-      try {
-        await this.client.closeSession({ sessionId, identity: sessionIdentity });
-      } catch {
-      }
-      const usage = usageInfo ?? {};
-      this.recordLedger({
-        atMs: startedAtMs,
-        accountId: credential.id || sessionIdentityOf(credential),
-        model: resolved.id,
-        ...ledgerPurpose ? { purpose: ledgerPurpose } : {},
-        ok: sawDone && (sawContent || usageInfo != null),
-        promptTokens: finiteNumber(usage.prompt_tokens, 0),
-        completionTokens: finiteNumber(usage.completion_tokens, 0),
-        cachedTokens: finiteNumber(usage.prompt_tokens_details?.cached_tokens, 0),
-        reasoningTokens: finiteNumber(usage.completion_tokens_details?.reasoning_tokens, 0),
-        ttftMs
-      });
+      await this.client.store.refresh(accountId, { force: true, seenToken: credential.securityToken });
+      credential = await this.client.store.ensure(accountId);
     }
   }
   async probeModel(modelId, speedtest = false) {
@@ -3085,6 +3169,473 @@ function stopKeeper() {
   }
   return { stopped: true, pid: pid || void 0 };
 }
+
+// src/pool.ts
+function dayKeyChina(ms) {
+  return new Date(ms + WELFARE_DAY_OFFSET_MS).toISOString().slice(0, 10);
+}
+function accountIdOf(acc) {
+  return acc?.id || identityOf(acc);
+}
+function isSignable(acc) {
+  return Boolean(acc && acc.accessKeyId && acc.secretAccessKey && acc.loginType !== "web-cookie");
+}
+function isHardDead(acc) {
+  return Boolean(
+    acc?.needsRelogin && /invalid_grant|STS5\.1804|多次消费/i.test(String(acc?.needsReloginReason || ""))
+  );
+}
+function classifyPoolFailure(error, statusCode) {
+  const status = Number(statusCode ?? error?.statusCode ?? error?.status ?? 0);
+  const message = safeErrorMessage(error);
+  const lower = message.toLowerCase();
+  if (/invalid_grant|sts5\.1804|needsrelogin|多次消费/i.test(message)) {
+    return { kind: "hard-rejected", status, message };
+  }
+  if (/codearts_concurrency_limited|会话槽开启失败|并发.*上限|concurrency/i.test(message)) {
+    return { kind: "concurrency-limited", status, message };
+  }
+  if (status === 402 || /out.?of.?credit|insufficient|quota.?exceeded|余额不足|积分不足|配额.*耗尽|额度用尽/i.test(lower)) {
+    return { kind: "out-of-credit", status, message };
+  }
+  if (status === 429 || /too many requests|rate.?limit|throttl|请求过于频繁|限流/i.test(lower)) {
+    return { kind: "rate-limited", status, message };
+  }
+  if (status === 401 || status === 403 || /apig\.030|apig\.0602|decrypt token fail|dpop|签名.*失败|unauthorized/i.test(lower)) {
+    return { kind: "auth-error", status, message };
+  }
+  if (status === 503 || /model.?busy|overloaded|service unavailable|繁忙|过载/i.test(lower)) {
+    return { kind: "model-busy", status, message };
+  }
+  return { kind: "transient-error", status, message };
+}
+var CodeArtsPool = class {
+  constructor(options = {}) {
+    this.store = options.store;
+    this.client = options.client;
+    this.getPoolConfig = options.getPoolConfig ?? (() => ({}));
+    this.clockNow = options.clockNow ?? (() => Date.now());
+    this.log = options.log ?? (() => {
+    });
+    this.runtimeByAccount = /* @__PURE__ */ new Map();
+    this.rrCursor = 0;
+    this.lastSweepAtMs = void 0;
+    this.failoverCount = 0;
+    this.rotationCount = 0;
+  }
+  ensureRuntime(accountId) {
+    let rt = this.runtimeByAccount.get(accountId);
+    if (!rt) {
+      rt = {
+        consecutiveFailures: 0,
+        authFailures: 0,
+        successes: 0,
+        excludedReason: void 0,
+        excludedDayKey: void 0,
+        cooldownUntilMs: void 0,
+        cooldownReason: void 0,
+        lastAttemptAtMs: void 0,
+        lastSuccessAtMs: void 0,
+        lastError: void 0,
+        modelBusyUntil: /* @__PURE__ */ new Map()
+      };
+      this.runtimeByAccount.set(accountId, rt);
+    }
+    return rt;
+  }
+  normalizePoolConfig(override) {
+    const raw = { ...this.getPoolConfig?.() ?? {}, ...override ?? {} };
+    return {
+      enabled: raw.poolFailoverEnabled === true,
+      strategy: raw.poolRotationStrategy === "round-robin" ? "round-robin" : "priority",
+      order: Array.isArray(raw.poolOrder) ? raw.poolOrder.map(String).filter(Boolean) : [],
+      excludedIds: new Set(Array.isArray(raw.poolExcludedIds) ? raw.poolExcludedIds.map(String).filter(Boolean) : [])
+    };
+  }
+  /** 将最新积分/套餐状态同步入池状态（积分耗尽标记 out-of-credit，恢复即解除）。 */
+  syncUsage(accountId, usage) {
+    if (!accountId || !usage) return;
+    const rt = this.ensureRuntime(accountId);
+    const now = this.clockNow();
+    const frozenOrExpired = usage.planStatus === "expired" || usage.planStatus === "frozen";
+    const zeroCredit = Boolean(usage.isCreditPackage && Number(usage.available ?? 0) <= 0 && Number(usage.totalCredit ?? 0) > 0);
+    if (frozenOrExpired || zeroCredit) {
+      rt.excludedReason = "out-of-credit";
+      rt.excludedDayKey = dayKeyChina(now);
+      rt.cooldownUntilMs = now + POOL_OUT_OF_CREDIT_COOLDOWN_MS;
+      rt.cooldownReason = frozenOrExpired ? "\u5957\u9910\u5DF2" + (usage.planStatus === "frozen" ? "\u51BB\u7ED3" : "\u5931\u6548") : "\u79EF\u5206\u5DF2\u8017\u5C3D";
+      return;
+    }
+    if (Number(usage.available ?? 0) > 0 && rt.excludedReason === "out-of-credit") {
+      rt.excludedReason = void 0;
+      rt.excludedDayKey = void 0;
+      rt.cooldownUntilMs = void 0;
+      rt.cooldownReason = void 0;
+    }
+  }
+  /** 评估单个账号在当前时刻及指定模型下的有效健康状态。 */
+  evaluateAccount(acc, modelId) {
+    const id = accountIdOf(acc);
+    const rt = this.runtimeByAccount.get(id);
+    const now = this.clockNow();
+    if (rt && rt.excludedReason === "out-of-credit" && rt.excludedDayKey && rt.excludedDayKey !== dayKeyChina(now)) {
+      rt.excludedReason = void 0;
+      rt.excludedDayKey = void 0;
+      rt.cooldownUntilMs = void 0;
+      rt.cooldownReason = void 0;
+    }
+    if (acc?.needsRelogin) {
+      const expired = Boolean(acc.expiresAt && acc.expiresAt <= now);
+      if (isHardDead(acc) || expired || !this.store?.canRefresh?.(acc)) {
+        return {
+          state: "rejected",
+          reason: acc.needsReloginReason || "\u9700\u8981\u91CD\u65B0\u767B\u5F55",
+          cooldownUntilMs: null
+        };
+      }
+    }
+    if (rt?.excludedReason === "rejected") {
+      return {
+        state: "rejected",
+        reason: rt.cooldownReason || rt.lastError || "\u51ED\u636E\u88AB\u4E0A\u6E38\u62D2\u7EDD",
+        cooldownUntilMs: null
+      };
+    }
+    if (rt?.excludedReason === "out-of-credit") {
+      if (!rt.cooldownUntilMs || rt.cooldownUntilMs > now) {
+        return {
+          state: "out-of-credit",
+          reason: rt.cooldownReason || "\u79EF\u5206\u5DF2\u8017\u5C3D",
+          cooldownUntilMs: rt.cooldownUntilMs ?? null
+        };
+      }
+      rt.excludedReason = void 0;
+      rt.cooldownUntilMs = void 0;
+      rt.cooldownReason = void 0;
+    }
+    if (rt?.cooldownUntilMs && rt.cooldownUntilMs > now) {
+      return {
+        state: "cooling",
+        reason: rt.cooldownReason || "\u51B7\u5374\u4E2D",
+        cooldownUntilMs: rt.cooldownUntilMs
+      };
+    }
+    const storeCooldown = this.store?.cooldownUntil?.get?.(id) ?? 0;
+    const tokenExpired = Boolean(acc?.expiresAt && acc.expiresAt <= now);
+    if (tokenExpired && storeCooldown > now) {
+      return {
+        state: "cooling",
+        reason: acc.lastRefreshError || "\u7EED\u671F\u51B7\u5374\u4E2D",
+        cooldownUntilMs: storeCooldown
+      };
+    }
+    if (modelId && rt?.modelBusyUntil?.has(modelId)) {
+      const busyUntil = rt.modelBusyUntil.get(modelId);
+      if (busyUntil > now) {
+        return {
+          state: "cooling",
+          reason: modelId + " \u7E41\u5FD9\u907F\u8BA9",
+          cooldownUntilMs: busyUntil
+        };
+      }
+      rt.modelBusyUntil.delete(modelId);
+    }
+    return {
+      state: "healthy",
+      reason: null,
+      cooldownUntilMs: null
+    };
+  }
+  /** 按 poolOrder 与 active 顺序整理所有可签名账号（含被移出池标记）。 */
+  orderedSignableAccounts(poolConfigOverride) {
+    const cfg = this.normalizePoolConfig(poolConfigOverride);
+    const all = (this.store?.accounts ?? []).filter(isSignable);
+    if (!all.length) return [];
+    const activeId = this.store?.getActiveId?.() || "";
+    const rank = /* @__PURE__ */ new Map();
+    for (let i = 0; i < cfg.order.length; i += 1) {
+      if (!rank.has(cfg.order[i])) rank.set(cfg.order[i], i);
+    }
+    return [...all].sort((a, b) => {
+      const idA = accountIdOf(a);
+      const idB = accountIdOf(b);
+      const rA = rank.has(idA) ? rank.get(idA) : Number.MAX_SAFE_INTEGER;
+      const rB = rank.has(idB) ? rank.get(idB) : Number.MAX_SAFE_INTEGER;
+      if (rA !== rB) return rA - rB;
+      if (rank.size === 0) {
+        if (idA === activeId && idB !== activeId) return -1;
+        if (idB === activeId && idA !== activeId) return 1;
+      }
+      return 0;
+    });
+  }
+  /**
+   * 为本次对话选出候选账号序列：
+   * - poolFailoverEnabled=false：仅当前 active 账号；
+   * - poolFailoverEnabled=true：按 healthy -> cooling（按解锁时间） -> out-of-credit -> rejected 分层；
+   * - strategy='round-robin'：在 healthy 桶内按游标轮换起点并推进游标（probe 不推进游标）。
+   */
+  selectCandidates(options = {}) {
+    const cfg = this.normalizePoolConfig(options.poolConfig);
+    const ordered = this.orderedSignableAccounts(cfg);
+    if (!ordered.length) return [];
+    if (!cfg.enabled) {
+      const activeId = this.store?.getActiveId?.() || "";
+      const active = ordered.find((a) => accountIdOf(a) === activeId) ?? ordered[0];
+      return active ? [active] : [];
+    }
+    const included = ordered.filter((a) => !cfg.excludedIds.has(accountIdOf(a)));
+    const members = included.length > 0 ? included : ordered.slice(0, 1);
+    const healthy = [];
+    const cooling = [];
+    const outOfCredit = [];
+    const rejected = [];
+    const now = this.clockNow();
+    for (const acc of members) {
+      const ev = this.evaluateAccount(acc, options.modelId);
+      const entry = { acc, ev };
+      if (ev.state === "healthy") healthy.push(entry);
+      else if (ev.state === "cooling") cooling.push(entry);
+      else if (ev.state === "out-of-credit") outOfCredit.push(entry);
+      else {
+        const expired = Boolean(acc.expiresAt && acc.expiresAt <= now);
+        if (!expired || !acc.needsRelogin) rejected.push(entry);
+      }
+    }
+    cooling.sort((a, b) => (a.ev.cooldownUntilMs ?? 0) - (b.ev.cooldownUntilMs ?? 0));
+    let orderedHealthy = healthy.map((e) => e.acc);
+    if (cfg.strategy === "round-robin" && !options.skipRotation && orderedHealthy.length > 1) {
+      const start = (this.rrCursor % orderedHealthy.length + orderedHealthy.length) % orderedHealthy.length;
+      if (start > 0) this.rotationCount += 1;
+      orderedHealthy = [...orderedHealthy.slice(start), ...orderedHealthy.slice(0, start)];
+      if (options.advanceCursor !== false) {
+        this.rrCursor = (start + 1) % orderedHealthy.length;
+      }
+    }
+    return [
+      ...orderedHealthy,
+      ...cooling.map((e) => e.acc),
+      ...outOfCredit.map((e) => e.acc),
+      ...rejected.map((e) => e.acc)
+    ];
+  }
+  recordAttempt(accountId) {
+    if (!accountId) return;
+    const rt = this.ensureRuntime(accountId);
+    rt.lastAttemptAtMs = this.clockNow();
+  }
+  recordFailover() {
+    this.failoverCount += 1;
+  }
+  recordSuccess(accountId, modelId) {
+    if (!accountId) return;
+    const rt = this.ensureRuntime(accountId);
+    const now = this.clockNow();
+    rt.consecutiveFailures = 0;
+    rt.authFailures = 0;
+    rt.successes += 1;
+    rt.excludedReason = void 0;
+    rt.excludedDayKey = void 0;
+    rt.cooldownUntilMs = void 0;
+    rt.cooldownReason = void 0;
+    rt.lastError = void 0;
+    rt.lastSuccessAtMs = now;
+    if (modelId) rt.modelBusyUntil.delete(modelId);
+  }
+  recordFailure(accountId, modelId, error, statusCode) {
+    if (!accountId) return { kind: "transient-error", cooldownUntilMs: null };
+    const rt = this.ensureRuntime(accountId);
+    const now = this.clockNow();
+    const { kind, message } = classifyPoolFailure(error, statusCode);
+    rt.lastError = message;
+    if (kind === "hard-rejected") {
+      rt.consecutiveFailures += 1;
+      rt.authFailures += 1;
+      rt.excludedReason = "rejected";
+      rt.cooldownReason = "\u51ED\u636E\u5DF2\u5931\u6548";
+      rt.cooldownUntilMs = void 0;
+      this.log("pool rejected (hard):", accountId, message);
+      return { kind, cooldownUntilMs: null };
+    }
+    if (kind === "auth-error") {
+      rt.consecutiveFailures += 1;
+      rt.authFailures += 1;
+      if (rt.authFailures >= 2) {
+        rt.excludedReason = "rejected";
+        rt.cooldownReason = "\u8FDE\u7EED\u9274\u6743\u5931\u8D25";
+        rt.cooldownUntilMs = void 0;
+        this.log("pool rejected (2nd auth error):", accountId, message);
+        return { kind: "rejected", cooldownUntilMs: null };
+      }
+      rt.cooldownUntilMs = now + POOL_AUTH_SUSPECT_COOLDOWN_MS;
+      rt.cooldownReason = "\u9274\u6743\u5F02\u5E38\u6682\u907F";
+      this.log("pool auth suspect cooling 10s:", accountId);
+      return { kind: "auth-suspect", cooldownUntilMs: rt.cooldownUntilMs };
+    }
+    if (kind === "out-of-credit") {
+      rt.consecutiveFailures += 1;
+      rt.excludedReason = "out-of-credit";
+      rt.excludedDayKey = dayKeyChina(now);
+      rt.cooldownUntilMs = now + POOL_OUT_OF_CREDIT_COOLDOWN_MS;
+      rt.cooldownReason = "\u79EF\u5206\u4E0D\u8DB3";
+      this.log("pool out-of-credit 15m:", accountId);
+      return { kind, cooldownUntilMs: rt.cooldownUntilMs };
+    }
+    if (kind === "concurrency-limited") {
+      rt.consecutiveFailures += 1;
+      const delay2 = Math.min(
+        POOL_CONCURRENCY_MAX_MS,
+        POOL_CONCURRENCY_COOLDOWN_MS * Math.pow(2, Math.max(0, rt.consecutiveFailures - 1))
+      );
+      rt.cooldownUntilMs = now + delay2;
+      rt.cooldownReason = "\u5E76\u53D1\u69FD\u6EE1 (429)";
+      this.log("pool concurrency cooling:", accountId, delay2 + "ms");
+      return { kind, cooldownUntilMs: rt.cooldownUntilMs };
+    }
+    if (kind === "rate-limited") {
+      rt.consecutiveFailures += 1;
+      const delay2 = Math.min(
+        POOL_RATE_LIMIT_MAX_MS,
+        POOL_RATE_LIMIT_BASE_MS * Math.pow(2, Math.max(0, rt.consecutiveFailures - 1))
+      );
+      rt.cooldownUntilMs = now + delay2;
+      rt.cooldownReason = "\u8BF7\u6C42\u9650\u6D41 (429)";
+      this.log("pool rate-limit cooling:", accountId, delay2 + "ms");
+      return { kind, cooldownUntilMs: rt.cooldownUntilMs };
+    }
+    if (kind === "model-busy" && modelId) {
+      const busyUntil = now + POOL_MODEL_BUSY_COOLDOWN_MS;
+      rt.modelBusyUntil.set(modelId, busyUntil);
+      this.log("pool model-busy 45s:", accountId, modelId);
+      return { kind, cooldownUntilMs: busyUntil };
+    }
+    rt.consecutiveFailures += 1;
+    const delay = Math.min(POOL_ERROR_MAX_MS, POOL_ERROR_BASE_MS * Math.min(rt.consecutiveFailures, 8));
+    rt.cooldownUntilMs = now + delay;
+    rt.cooldownReason = "\u4E0A\u6E38\u5F02\u5E38\u9000\u907F";
+    this.log("pool transient cooling:", accountId, delay + "ms", message);
+    return { kind: "transient-error", cooldownUntilMs: rt.cooldownUntilMs };
+  }
+  resetRuntime(accountId) {
+    if (accountId) {
+      this.runtimeByAccount.delete(accountId);
+      this.store?.cooldownUntil?.delete?.(accountId);
+      this.store?.usedStreak?.delete?.(accountId);
+      return;
+    }
+    this.runtimeByAccount.clear();
+    this.store?.cooldownUntil?.clear?.();
+    this.store?.usedStreak?.clear?.();
+    this.rrCursor = 0;
+  }
+  /**
+   * 主动巡检账号池：续期临近/异常凭据、同步桌面端并拉取最新积分，更新每个成员健康状态。
+   */
+  async sweep(options = {}) {
+    if (options.resetTransient) {
+      for (const [id, rt] of this.runtimeByAccount.entries()) {
+        if (rt.excludedReason !== "rejected") {
+          this.runtimeByAccount.delete(id);
+        }
+      }
+    }
+    let refreshResults = [];
+    if (typeof this.store?.reviveAndMaintainAll === "function") {
+      refreshResults = await this.store.reviveAndMaintainAll({ skipStsRefresh: false });
+      for (const item of refreshResults) {
+        if (item.ok) {
+          const rt = this.runtimeByAccount.get(item.id);
+          if (rt && rt.excludedReason === "rejected") {
+            rt.excludedReason = void 0;
+            rt.authFailures = 0;
+            rt.cooldownReason = void 0;
+          }
+        }
+      }
+    }
+    if (typeof this.client?.usageForAllAccounts === "function") {
+      try {
+        await this.client.usageForAllAccounts(true);
+        for (const acc of this.store?.accounts ?? []) {
+          const id = accountIdOf(acc);
+          const cached = this.client.getCachedUsage?.(id);
+          if (cached?.credits) this.syncUsage(id, cached.credits);
+        }
+      } catch {
+      }
+    }
+    this.lastSweepAtMs = this.clockNow();
+    const summary = this.summary();
+    this.log("pool sweep complete:", JSON.stringify(summary));
+    return { refreshResults, summary };
+  }
+  describeAccounts(publicAccounts, poolConfigOverride) {
+    const cfg = this.normalizePoolConfig(poolConfigOverride);
+    const ordered = this.orderedSignableAccounts(cfg);
+    const priorityMap = /* @__PURE__ */ new Map();
+    ordered.forEach((acc, index) => {
+      priorityMap.set(accountIdOf(acc), index + 1);
+    });
+    const accById = new Map((this.store?.accounts ?? []).map((a) => [accountIdOf(a), a]));
+    return (publicAccounts ?? []).map((pub) => {
+      const rawAcc = accById.get(pub.id);
+      if (!rawAcc || !isSignable(rawAcc)) {
+        return { ...pub, poolIncluded: false };
+      }
+      const rt = this.runtimeByAccount.get(pub.id);
+      const ev = this.evaluateAccount(rawAcc);
+      return {
+        ...pub,
+        poolIncluded: !cfg.excludedIds.has(pub.id),
+        poolPriority: priorityMap.get(pub.id),
+        poolState: ev.state,
+        poolReason: ev.reason,
+        poolCooldownUntil: ev.cooldownUntilMs,
+        poolFailures: rt?.consecutiveFailures ?? 0,
+        poolSuccesses: rt?.successes ?? 0,
+        poolLastUsedAt: rt?.lastAttemptAtMs ?? null,
+        poolLastError: rt?.lastError ?? null
+      };
+    });
+  }
+  summary(poolConfigOverride) {
+    const cfg = this.normalizePoolConfig(poolConfigOverride);
+    const ordered = this.orderedSignableAccounts(cfg);
+    let excludedCount = 0;
+    let healthyCount = 0;
+    let coolingCount = 0;
+    let outOfCreditCount = 0;
+    let rejectedCount = 0;
+    for (const acc of ordered) {
+      const id = accountIdOf(acc);
+      if (cfg.excludedIds.has(id)) {
+        excludedCount += 1;
+        continue;
+      }
+      const ev = this.evaluateAccount(acc);
+      if (ev.state === "healthy") healthyCount += 1;
+      else if (ev.state === "cooling") coolingCount += 1;
+      else if (ev.state === "out-of-credit") outOfCreditCount += 1;
+      else rejectedCount += 1;
+    }
+    const preview = this.selectCandidates({ poolConfig: cfg, advanceCursor: false });
+    const nextAccountId = preview[0] ? accountIdOf(preview[0]) : void 0;
+    return {
+      enabled: cfg.enabled,
+      strategy: cfg.strategy,
+      totalMembers: Math.max(0, ordered.length - excludedCount),
+      healthyCount,
+      coolingCount,
+      outOfCreditCount,
+      rejectedCount,
+      excludedCount,
+      ...nextAccountId ? { nextAccountId } : {},
+      ...this.lastSweepAtMs ? { lastSweepAtMs: this.lastSweepAtMs } : {},
+      failoverCount: this.failoverCount,
+      rotationCount: this.rotationCount
+    };
+  }
+};
 
 // src/usage-ledger.ts
 import { existsSync as existsSync3, mkdirSync as mkdirSync4, readFileSync as readFileSync4 } from "node:fs";
@@ -4006,6 +4557,9 @@ var Config = Schema.object({
   iconStyle: Schema.string().default("color").description("Plugin icon style: color or mono").volatile(),
   stripHarnessIdentity: Schema.boolean().default(true).description("Avoid sending foreign agent identities to CodeArts").volatile(),
   poolFailoverEnabled: Schema.boolean().default(false).description("Try fallback saved accounts if active account stream fails").volatile(),
+  poolRotationStrategy: Schema.string().default("priority").description("Multi-account rotation strategy: priority or round-robin").volatile(),
+  poolOrder: Schema.array(Schema.string()).default([]).description("Explicit account priority order in pool").volatile(),
+  poolExcludedIds: Schema.array(Schema.string()).default([]).description("Account IDs excluded from automatic pool rotation").volatile(),
   autoClaim: Schema.boolean().default(false).description("Automatically claim available welfare campaigns in the background").volatile(),
   keepAliveDaemon: Schema.boolean().default(false).description("Run a detached keeper process that renews refresh_token while DSH is closed").volatile(),
   sessionOpenCapability: Schema.string().default("").description("Optional host capability name used to open a CodeArts session").volatile(),
@@ -4083,6 +4637,9 @@ function capabilitiesFromConfig(cfg) {
     iconStyle: cfg.iconStyle === "mono" ? "mono" : "color",
     stripHarnessIdentity: cfg.stripHarnessIdentity !== false,
     poolFailoverEnabled: cfg.poolFailoverEnabled === true,
+    poolRotationStrategy: cfg.poolRotationStrategy === "round-robin" ? "round-robin" : "priority",
+    poolOrder: Array.isArray(cfg.poolOrder) ? cfg.poolOrder.map(String).filter(Boolean) : [],
+    poolExcludedIds: Array.isArray(cfg.poolExcludedIds) ? cfg.poolExcludedIds.map(String).filter(Boolean) : [],
     autoClaim: cfg.autoClaim === true,
     keepAliveDaemon: cfg.keepAliveDaemon === true,
     baseUrl: String(cfg.baseUrl || BASE_URL).replace(/\$/, ""),
@@ -4185,7 +4742,10 @@ function apply(ctx, initialConfig) {
       imageSelectionExplicit: live.imageSelectionExplicit === true,
       defaultEfforts: capabilitiesFromConfig(live).defaultEfforts,
       contextOverrides: capabilitiesFromConfig(live).contextOverrides,
-      poolFailoverEnabled: live.poolFailoverEnabled === true
+      poolFailoverEnabled: live.poolFailoverEnabled === true,
+      poolRotationStrategy: live.poolRotationStrategy === "round-robin" ? "round-robin" : "priority",
+      poolOrder: Array.isArray(live.poolOrder) ? live.poolOrder.map(String).filter(Boolean) : [],
+      poolExcludedIds: Array.isArray(live.poolExcludedIds) ? live.poolExcludedIds.map(String).filter(Boolean) : []
     };
   };
   const pendingOAuth = /* @__PURE__ */ new Map();
@@ -4195,10 +4755,18 @@ function apply(ctx, initialConfig) {
       if (now - value.createdAt > OAUTH_STATE_TTL_MS) pendingOAuth.delete(key);
     }
   };
+  const pool = new CodeArtsPool({
+    store,
+    client,
+    getPoolConfig: () => getPreferences(),
+    clockNow: () => Date.now(),
+    log: logInfo
+  });
   const adapter = new CodeArtsAdapter(client, {
     stripHarnessIdentity: config.stripHarnessIdentity,
     getPreferences,
-    usageLedger
+    usageLedger,
+    pool
   });
   const disposers = [];
   const refreshModelDiscovery = () => {
@@ -4288,6 +4856,7 @@ function apply(ctx, initialConfig) {
       source: "oauth-web"
     }, { source: "oauth-web" });
     client.clearUsageCache();
+    pool.resetRuntime(saved.identity);
     try {
       await backfillIdentity(saved.identity);
     } catch {
@@ -4328,7 +4897,10 @@ function apply(ctx, initialConfig) {
       const failed = results.filter((r) => !r.ok);
       if (failed.length) recordFailure("keepalive: " + failed.map((r) => (r.id || "") + " " + (r.error || "")).join(" | ").slice(0, 400));
       const refreshed = results.filter((r) => r.ok && r.action === "refreshed");
-      if (refreshed.length) logInfo("keepalive refreshed accounts:", refreshed.map((r) => r.id).join(","));
+      if (refreshed.length) {
+        for (const item of refreshed) pool.resetRuntime(item.id);
+        logInfo("keepalive refreshed accounts:", refreshed.map((r) => r.id).join(","));
+      }
       try {
         await runAutoClaimSweep();
       } catch (error) {
@@ -4365,7 +4937,14 @@ function apply(ctx, initialConfig) {
   const runDetailFetch = (force) => {
     if (detailInflight) return detailInflight;
     detailInflight = Promise.allSettled([
-      client.usageForAllAccounts(force),
+      client.usageForAllAccounts(force).then((res) => {
+        for (const acc of store.accounts) {
+          const id = acc.id || identityOf(acc);
+          const cached = client.getCachedUsage(id);
+          if (cached?.credits) pool.syncUsage(id, cached.credits);
+        }
+        return res;
+      }),
       client.listModels(force).then((list) => {
         adapter.setModels(client.models);
         return list;
@@ -4441,14 +5020,16 @@ function apply(ctx, initialConfig) {
         else if (cached?.error) creditsError = cached.error;
       }
     }
-    const accounts = store.listAccounts().map((acc) => {
+    const accountsWithUsage = store.listAccounts().map((acc) => {
       const cached = client.getCachedUsage(acc.id);
+      if (cached?.credits) pool.syncUsage(acc.id, cached.credits);
       return {
         ...acc,
         ...acc.current && credits ? { credits } : cached?.credits ? { credits: cached.credits } : {},
         ...acc.current && creditsError ? { creditsError } : cached?.error ? { creditsError: cached.error } : {}
       };
     });
+    const accounts = pool.describeAccounts(accountsWithUsage, caps);
     const models = toPublicModels(client.models, caps);
     const visibleModelsExplicit = live.visibleModelsExplicit === true;
     const rawVisible = Array.isArray(live.visibleModelIds) ? live.visibleModelIds.map(String) : [];
@@ -4474,6 +5055,7 @@ function apply(ctx, initialConfig) {
       ...creditsSummary ? { creditsSummary } : {},
       ...options.detail ? { usageLedger: usageLedger.summary() } : {},
       keeper: readKeeperStatus(live.keepAliveDaemon === true),
+      pool: pool.summary(caps),
       models,
       visibleModelIds,
       visibleModelsExplicit,
@@ -4558,6 +5140,7 @@ function apply(ctx, initialConfig) {
           const targetId = String(body.accountId || "") || void 0;
           const refreshed = await store.refresh(targetId);
           client.clearUsageCache(refreshed.identity);
+          pool.resetRuntime(refreshed.identity);
           logInfo("credential refreshed:", refreshed.identity);
           return { ok: true, credential: refreshed, snapshot: await buildSnapshot({ detail: true, refresh: true }) };
         })],
@@ -4573,6 +5156,7 @@ function apply(ctx, initialConfig) {
           }
           const saved = store.set(input, { source: "manual" });
           client.clearUsageCache(saved.identity);
+          pool.resetRuntime(saved.identity);
           try {
             await backfillIdentity(saved.identity);
           } catch {
@@ -4670,6 +5254,7 @@ function apply(ctx, initialConfig) {
           const body = await readBody(req);
           const saved = store.importDesktopAuth(body.key);
           client.clearUsageCache(saved.identity);
+          pool.resetRuntime(saved.identity);
           try {
             await backfillIdentity(saved.identity);
           } catch {
@@ -4695,6 +5280,7 @@ function apply(ctx, initialConfig) {
           const targetId = String(body.id || "");
           store.removeAccount(targetId);
           client.clearUsageCache(targetId);
+          pool.resetRuntime(targetId);
           refreshModelDiscovery();
           logInfo("account removed:", targetId);
           return { ok: true, snapshot: await buildSnapshot({ detail: true }) };
@@ -4812,6 +5398,40 @@ function apply(ctx, initialConfig) {
           logInfo("welfare claim-all:", outcomes.map((o) => o.outcome).join(","));
           return { ok: true, attempted: targets.length, outcomes, snapshot: await buildSnapshot({ detail: true, refresh: true }) };
         })],
+        [ROUTE_PREFIX + "/pool/save", jsonHandler(async (req) => {
+          const body = await readBody(req);
+          const patch = {};
+          if (typeof body.poolFailoverEnabled === "boolean") patch.poolFailoverEnabled = body.poolFailoverEnabled;
+          if (body.poolRotationStrategy === "round-robin" || body.poolRotationStrategy === "priority") {
+            patch.poolRotationStrategy = body.poolRotationStrategy;
+          }
+          if (Array.isArray(body.poolOrder)) patch.poolOrder = body.poolOrder.map(String).filter(Boolean);
+          if (Array.isArray(body.poolExcludedIds)) patch.poolExcludedIds = body.poolExcludedIds.map(String).filter(Boolean);
+          if (body.poolRotationStrategy === "round-robin" || body.poolRotationStrategy === "priority") {
+            patch.poolRotationStrategy = body.poolRotationStrategy;
+          }
+          if (Array.isArray(body.poolOrder)) {
+            patch.poolOrder = body.poolOrder.map(String).filter(Boolean);
+          }
+          if (Array.isArray(body.poolExcludedIds)) {
+            patch.poolExcludedIds = body.poolExcludedIds.map(String).filter(Boolean);
+          }
+          await writeConfigPatch(patch);
+          logInfo("pool config saved");
+          return { ok: true, snapshot: await buildSnapshot({ detail: true }) };
+        })],
+        [ROUTE_PREFIX + "/pool/sweep", jsonHandler(async (req) => {
+          const body = await readBody(req).catch(() => ({}));
+          const result = await pool.sweep({ resetTransient: Boolean(body.resetTransient) });
+          return { ok: true, ...result, snapshot: await buildSnapshot({ detail: true }) };
+        })],
+        [ROUTE_PREFIX + "/pool/reset", jsonHandler(async (req) => {
+          const body = await readBody(req).catch(() => ({}));
+          const accountId = body.accountId ? String(body.accountId) : void 0;
+          pool.resetRuntime(accountId);
+          logInfo("pool runtime reset:", accountId || "all");
+          return { ok: true, snapshot: await buildSnapshot({ detail: true }) };
+        })],
         [ROUTE_PREFIX + "/keeper/toggle", jsonHandler(async (req) => {
           const body = await readBody(req);
           const keeper = await setKeepAlive(Boolean(body.enabled));
@@ -4900,6 +5520,7 @@ function apply(ctx, initialConfig) {
 export {
   CodeArtsAdapter,
   CodeArtsCredentialStore,
+  CodeArtsPool,
   CodeArtsUpstreamClient,
   CodeArtsUsageLedger,
   Config,
@@ -4911,6 +5532,7 @@ export {
   buildUpstreamPayload,
   canonicalQueryOf,
   canonicalUriOf,
+  classifyPoolFailure,
   createDpopProof,
   credentialCanRefresh,
   deriveSessionId,

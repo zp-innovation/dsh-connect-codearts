@@ -17,6 +17,7 @@ export function CapabilitiesPanel(props: {
   const [sidebarEnabled, setSidebarEnabled] = useState(caps.sidebarPanelEnabled);
   const [stripHarnessIdentity, setStripHarnessIdentity] = useState(caps.stripHarnessIdentity);
   const [poolFailoverEnabled, setPoolFailoverEnabled] = useState(caps.poolFailoverEnabled);
+  const [poolRotationStrategy, setPoolRotationStrategy] = useState<'priority' | 'round-robin'>(caps.poolRotationStrategy ?? 'priority');
   const [autoClaim, setAutoClaim] = useState(caps.autoClaim);
   const [keepAliveDaemon, setKeepAliveDaemon] = useState(caps.keepAliveDaemon);
   const [baseUrl, setBaseUrl] = useState(caps.baseUrl);
@@ -38,6 +39,7 @@ export function CapabilitiesPanel(props: {
     setSidebarEnabled(caps.sidebarPanelEnabled);
     setStripHarnessIdentity(caps.stripHarnessIdentity);
     setPoolFailoverEnabled(caps.poolFailoverEnabled);
+    setPoolRotationStrategy(caps.poolRotationStrategy ?? 'priority');
     setAutoClaim(caps.autoClaim);
     setKeepAliveDaemon(caps.keepAliveDaemon);
     setBaseUrl(caps.baseUrl);
@@ -83,6 +85,7 @@ export function CapabilitiesPanel(props: {
           pollIntervalSec: Number(pollIntervalSec) || 300,
           stripHarnessIdentity,
           poolFailoverEnabled,
+          poolRotationStrategy,
           autoClaim,
           keepAliveDaemon,
           baseUrl,
@@ -196,10 +199,22 @@ export function CapabilitiesPanel(props: {
               onChange={e => setPoolFailoverEnabled(e.target.checked)}
             />
             <span className="dsm-codearts-pref-copy">
-              <span className="dsm-codearts-pref-label">多账号顺序配置（不跨账号复用会话 ID）</span>
-              <span className="dsm-codearts-pref-hint">每个账号仍严格使用宿主为其独立开启的 User-Session-Id，绝不跨账号共享槽位。</span>
+              <span className="dsm-codearts-pref-label">启用多账号故障转移池（不跨账号复用会话 ID）</span>
+              <span className="dsm-codearts-pref-hint">按健康 / 冷却 / 积分状态自动切号，支持 429 并发槽退避与模型级避让；每个账号独立使用 User-Session-Id，绝不跨账号共享槽位。</span>
             </span>
           </label>
+
+          <div className="dsm-codearts-row">
+            <span className="dsm-codearts-sub">账号池调度策略：</span>
+            <select
+              className="dsm-codearts-select"
+              value={poolRotationStrategy}
+              onChange={e => setPoolRotationStrategy(e.target.value === 'round-robin' ? 'round-robin' : 'priority')}
+            >
+              <option value="priority">按优先级顺序（主号异常才切换）</option>
+              <option value="round-robin">健康账号轮换（Round-Robin）</option>
+            </select>
+          </div>
 
           <label className="dsm-codearts-pref">
             <input

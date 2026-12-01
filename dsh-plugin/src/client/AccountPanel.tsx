@@ -112,6 +112,28 @@ function accountStatusBadge(acc: CodeArtsPublicAccount): { cls: string; text: st
   };
 }
 
+function poolStateBadge(acc: CodeArtsPublicAccount): { cls: string; text: string; title?: string } | null {
+  if (acc.poolIncluded === false) {
+    return { cls: 'dsm-codearts-badge dsm-codearts-badge-gray', text: '已移出池', title: '不参与自动故障转移或轮换' };
+  }
+  if (!acc.poolState) return null;
+  if (acc.poolState === 'healthy') {
+    return { cls: 'dsm-codearts-badge dsm-codearts-badge-green', text: '池:可用', title: acc.poolSuccesses ? '成功 ' + acc.poolSuccesses + ' 次' : undefined };
+  }
+  if (acc.poolState === 'cooling') {
+    const leftSec = acc.poolCooldownUntil ? Math.max(1, Math.ceil((acc.poolCooldownUntil - Date.now()) / 1000)) : 0;
+    return {
+      cls: 'dsm-codearts-badge dsm-codearts-badge-amber',
+      text: '池:冷却' + (leftSec > 0 ? ' ' + leftSec + 's' : ''),
+      title: acc.poolReason || acc.poolLastError || undefined,
+    };
+  }
+  if (acc.poolState === 'out-of-credit') {
+    return { cls: 'dsm-codearts-badge dsm-codearts-badge-amber', text: '池:积分耗尽', title: acc.poolReason || undefined };
+  }
+  return { cls: 'dsm-codearts-badge dsm-codearts-badge-red', text: '池:已排除', title: acc.poolReason || acc.poolLastError || undefined };
+}
+
 export function AccountPanel(props: {
   snapshot: CodeArtsSnapshot;
   apiFetch: <T = any>(path: string, init?: RequestInit) => Promise<T>;
@@ -234,6 +256,49 @@ export function AccountPanel(props: {
     });
   };
 
+  const pool = snapshot.pool;
+  const poolEnabled = snapshot.capabilities.poolFailoverEnabled;
+  const poolStrategy = snapshot.capabilities.poolRotationStrategy ?? 'priority';
+  const signableAccounts = snapshot.accounts.filter(a => a.loginType !== 'web-cookie');
+
+  const savePoolPatch = async (patch: {
+    poolFailoverEnabled?: boolean;
+    poolRotationStrategy?: 'priority' | 'round-robin';
+    poolOrder?: string[];
+    poolExcludedIds?: string[];
+  }, msg: string) => {
+    await runAction('poolSave', async () => {
+      const res = await apiFetch<{ ok: boolean; snapshot: CodeArtsSnapshot }>('/pool/save', {
+        method: 'POST',
+        body: JSON.stringify(patch),
+      });
+      onUpdate(res.snapshot);
+      return msg;
+    });
+  };
+
+  const movePoolAccount = async (accountId: string, delta: -1 | 1) => {
+    const currentOrder = signableAccounts.map(a => a.id);
+    const idx = currentOrder.indexOf(accountId);
+    const target = idx + delta;
+    if (idx < 0 || target < 0 || target >= currentOrder.length) return;
+    const nextOrder = [...currentOrder];
+    const [moved] = nextOrder.splice(idx, 1);
+    nextOrder.splice(target, 0, moved);
+    await savePoolPatch({ poolOrder: nextOrder }, '已更新账号池优先级顺序');
+  };
+
+  const togglePoolMember = async (acc: CodeArtsPublicAccount) => {
+    const currentExcluded = new Set(snapshot.capabilities.poolExcludedIds ?? []);
+    const willInclude = acc.poolIncluded === false;
+    if (willInclude) currentExcluded.delete(acc.id);
+    else currentExcluded.add(acc.id);
+    await savePoolPatch(
+      { poolExcludedIds: Array.from(currentExcluded) },
+      (willInclude ? '已重新加入账号池：' : '已移出账号池：') + acc.label,
+    );
+  };
+
   const totalAvailable = summary
     ? summary.totalAvailable
     : snapshot.accounts.reduce((acc, a) => acc + (a.credits?.available ?? 0), 0);
@@ -303,9 +368,90 @@ export function AccountPanel(props: {
         </div>
 
         {snapshot.accounts.length > 0 ? (
+          <div className="dsm-codearts-pool-bar">
+            <div className="dsm-codearts-pool-left">
+              <label className="dsm-codearts-row" style={{ gap: 6, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={poolEnabled}
+                  disabled={!!busy}
+                  onChange={e => { void savePoolPatch({ poolFailoverEnabled: e.target.checked }, e.target.checked ? '已开启多账号故障转移池' : '已关闭多账号故障转移池'); }}
+                />
+                <span style={{ fontWeight: 600 }}>多账号故障转移池</span>
+              </label>
+              <div className="dsm-codearts-seg" role="group" aria-label="轮换策略">
+                <button
+                  type="button"
+                  disabled={!!busy}
+                  className={'dsm-codearts-seg-btn' + (poolStrategy === 'priority' ? ' dsm-codearts-seg-btn-active' : '')}
+                  onClick={() => { void savePoolPatch({ poolFailoverEnabled: true, poolRotationStrategy: 'priority' }, '已切换为：按优先级顺序故障转移'); }}
+                >
+                  优先级
+                </button>
+                <button
+                  type="button"
+                  disabled={!!busy}
+                  className={'dsm-codearts-seg-btn' + (poolStrategy === 'round-robin' ? ' dsm-codearts-seg-btn-active' : '')}
+                  onClick={() => { void savePoolPatch({ poolFailoverEnabled: true, poolRotationStrategy: 'round-robin' }, '已切换为：健康账号轮换 (Round-Robin)'); }}
+                >
+                  轮换
+                </button>
+              </div>
+              {pool ? (
+                <span className="dsm-codearts-sub">
+                  可用 {pool.healthyCount}/{pool.totalMembers}
+                  {pool.coolingCount > 0 ? ' · 冷却 ' + pool.coolingCount : ''}
+                  {pool.outOfCreditCount > 0 ? ' · 耗尽 ' + pool.outOfCreditCount : ''}
+                  {pool.rejectedCount > 0 ? ' · 排除 ' + pool.rejectedCount : ''}
+                  {(pool.failoverCount > 0 || pool.rotationCount > 0)
+                    ? ' · 切换 ' + pool.failoverCount + ' / 轮换 ' + pool.rotationCount
+                    : ''}
+                </span>
+              ) : null}
+            </div>
+            <div className="dsm-codearts-pool-right">
+              <button
+                type="button"
+                className="dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm"
+                disabled={!!busy}
+                onClick={() => runAction('poolSweep', async () => {
+                  const res = await apiFetch<{ summary?: { healthyCount: number; totalMembers: number }; snapshot: CodeArtsSnapshot }>('/pool/sweep', {
+                    method: 'POST',
+                    body: JSON.stringify({ resetTransient: false }),
+                  });
+                  onUpdate(res.snapshot);
+                  return '账号池巡检完成：可用 ' + (res.summary?.healthyCount ?? 0) + '/' + (res.summary?.totalMembers ?? 0);
+                })}
+              >
+                {busy === 'poolSweep' ? '巡检中…' : '巡检池'}
+              </button>
+              {pool && (pool.coolingCount > 0 || pool.rejectedCount > 0 || pool.outOfCreditCount > 0) ? (
+                <button
+                  type="button"
+                  className="dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm"
+                  disabled={!!busy}
+                  onClick={() => runAction('poolReset', async () => {
+                    const res = await apiFetch<{ snapshot: CodeArtsSnapshot }>('/pool/reset', {
+                      method: 'POST',
+                      body: JSON.stringify({}),
+                    });
+                    onUpdate(res.snapshot);
+                    return '已重置账号池冷却与排除状态';
+                  })}
+                >
+                  重置冷却
+                </button>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
+
+        {snapshot.accounts.length > 0 ? (
           <div className="dsm-codearts-acc-list">
             {snapshot.accounts.map((acc, idx) => {
               const st = accountStatusBadge(acc);
+              const pBadge = poolStateBadge(acc);
+              const signIdx = signableAccounts.findIndex(a => a.id === acc.id);
               const accCredits = acc.credits ?? (acc.current ? snapshot.credits : undefined);
               const accCreditsErr = acc.creditsError ?? (acc.current ? snapshot.creditsError : undefined);
               const isPopOpen = openCreditsId === acc.id;
@@ -341,6 +487,9 @@ export function AccountPanel(props: {
                       <span className="dsm-codearts-badge dsm-codearts-badge-blue">当前</span>
                     ) : null}
                     <span className={st.cls} title={st.title}>{st.text}</span>
+                    {poolEnabled && pBadge ? (
+                      <span className={pBadge.cls} title={pBadge.title}>{pBadge.text}</span>
+                    ) : null}
                     <span className="dsm-codearts-acc-ttl" title={acc.expiresAt ? '过期时间：' + formatExpire(acc.expiresAt) : undefined}>
                       Access {formatRelativeTtl(acc.expiresAt)}
                     </span>
@@ -380,6 +529,37 @@ export function AccountPanel(props: {
                       </span>
                     )}
 
+                    {acc.loginType !== 'web-cookie' && signableAccounts.length > 1 ? (
+                      <>
+                        <button
+                          type="button"
+                          className="dsm-codearts-icon-btn"
+                          title="上移优先级"
+                          disabled={!!busy || signIdx <= 0}
+                          onClick={() => { void movePoolAccount(acc.id, -1); }}
+                        >
+                          ↑
+                        </button>
+                        <button
+                          type="button"
+                          className="dsm-codearts-icon-btn"
+                          title="下移优先级"
+                          disabled={!!busy || signIdx < 0 || signIdx >= signableAccounts.length - 1}
+                          onClick={() => { void movePoolAccount(acc.id, 1); }}
+                        >
+                          ↓
+                        </button>
+                        <button
+                          type="button"
+                          className="dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm"
+                          title={acc.poolIncluded === false ? '重新加入故障转移池' : '暂时移出故障转移池'}
+                          disabled={!!busy}
+                          onClick={() => { void togglePoolMember(acc); }}
+                        >
+                          {acc.poolIncluded === false ? '入池' : '出池'}
+                        </button>
+                      </>
+                    ) : null}
                     <button
                       type="button"
                       className="dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm"

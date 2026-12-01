@@ -89,6 +89,16 @@ export const OAUTH_PLUGIN_VERSION = '5.2.0';
 export const OAUTH_REDIRECT_PATH = '/oauth/callback';
 export const OAUTH_TOKEN_PATH = '/v1/oauth2/tokens';
 export const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
+export const POOL_FAILOVER_GAP_MS = 250;
+export const POOL_AUTH_SUSPECT_COOLDOWN_MS = 10 * 1000;
+export const POOL_CONCURRENCY_COOLDOWN_MS = 15 * 1000;
+export const POOL_CONCURRENCY_MAX_MS = 120 * 1000;
+export const POOL_RATE_LIMIT_BASE_MS = 30 * 1000;
+export const POOL_RATE_LIMIT_MAX_MS = 300 * 1000;
+export const POOL_OUT_OF_CREDIT_COOLDOWN_MS = 15 * 60 * 1000;
+export const POOL_MODEL_BUSY_COOLDOWN_MS = 45 * 1000;
+export const POOL_ERROR_BASE_MS = 3 * 1000;
+export const POOL_ERROR_MAX_MS = 24 * 1000;
 
 export function sortModelsByOrder(models, order) {
   const list = Array.isArray(models) ? [...models] : [];

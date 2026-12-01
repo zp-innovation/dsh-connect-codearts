@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
 import { readFileSync, existsSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -7,7 +8,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const base = resolve(here, '..');
 const required = [
   'package.json', 'cordis.patch.yml', 'build.mjs', 'README.md',
-  'locale/settings.codearts.json', 'src/index.ts', 'src/types.ts', 'src/logger.ts',
+  'locale/settings.codearts.json', 'src/index.ts', 'src/types.ts', 'src/logger.ts', 'src/pool.ts',
   'src/client/index.tsx', 'src/client/CodeArtsCard.tsx', 'src/client/AccountPanel.tsx',
   'src/client/ModelsPanel.tsx', 'src/client/CapabilitiesPanel.tsx', 'src/client/DiagPanel.tsx',
   'src/client/ComposerCredits.tsx', 'src/client/ModelLabel.tsx', 'src/client/PluginIcon.tsx',
@@ -366,6 +367,204 @@ for (const label of ['总积分', '积分', '套餐积分', '基础包积分', '
   const clientJs = readFileSync(resolve(base, 'lib/client.js'), 'utf8');
   assert.match(clientJs, /dsm-codearts-drag-handle/);
   assert.match(clientJs, /modelOrder/);
+}
+
+
+// Multi-account failover & rotation pool tests (autoclaw / loomy pattern)
+{
+  const { classifyPoolFailure, CodeArtsPool } = await import('../lib/index.js');
+  assert.equal(typeof classifyPoolFailure, 'function');
+  assert.equal(typeof CodeArtsPool, 'function');
+
+  assert.equal(classifyPoolFailure(new Error('codearts_concurrency_limited'), 429).kind, 'concurrency-limited');
+  assert.equal(classifyPoolFailure(new Error('too many requests'), 429).kind, 'rate-limited');
+  assert.equal(classifyPoolFailure(new Error('insufficient quota'), 402).kind, 'out-of-credit');
+  assert.equal(classifyPoolFailure(new Error('APIG.0301 decrypt token fail'), 401).kind, 'auth-error');
+  assert.equal(classifyPoolFailure(new Error('model busy'), 503).kind, 'model-busy');
+  assert.equal(classifyPoolFailure(new Error('STS5.1804 expired'), 400).kind, 'hard-rejected');
+
+  let now = 1_764_550_000_000; // 2025-12-01 Asia/Shanghai
+  const accA = { id: 'acc-a', accessKeyId: 'AK_A', secretAccessKey: 'SK_A', expiresAt: now + 3_600_000 };
+  const accB = { id: 'acc-b', accessKeyId: 'AK_B', secretAccessKey: 'SK_B', expiresAt: now + 3_600_000 };
+  const accC = { id: 'acc-c', accessKeyId: 'AK_C', secretAccessKey: 'SK_C', expiresAt: now + 3_600_000 };
+  const poolCfg = {
+    poolFailoverEnabled: false,
+    poolRotationStrategy: 'priority',
+    poolOrder: ['acc-b', 'acc-a', 'acc-c'],
+    poolExcludedIds: [],
+  };
+  let revivedCalled = 0;
+  const fakeStore = {
+    accounts: [accA, accB, accC],
+    cooldownUntil: new Map(),
+    usedStreak: new Map(),
+    getActiveId: () => 'acc-a',
+    canRefresh: () => true,
+    reviveAndMaintainAll: async () => {
+      revivedCalled += 1;
+      return [{ id: 'acc-a', ok: true, action: 'ok' }];
+    },
+  };
+  const fakeClient = {
+    usageForAllAccounts: async () => ({ activeCredits: null, summary: {} }),
+    getCachedUsage: () => undefined,
+  };
+  const pool = new CodeArtsPool({
+    store: fakeStore,
+    client: fakeClient,
+    getPoolConfig: () => poolCfg,
+    clockNow: () => now,
+  });
+
+  // Disabled -> active account only
+  assert.deepEqual(pool.selectCandidates({ modelId: 'GLM-5.2' }).map(a => a.id), ['acc-a']);
+
+  // Priority ordering respects poolOrder
+  poolCfg.poolFailoverEnabled = true;
+  assert.deepEqual(pool.selectCandidates({ modelId: 'GLM-5.2' }).map(a => a.id), ['acc-b', 'acc-a', 'acc-c']);
+
+  // Excluded account omitted when other members exist
+  poolCfg.poolExcludedIds = ['acc-c'];
+  assert.deepEqual(pool.selectCandidates({ modelId: 'GLM-5.2' }).map(a => a.id), ['acc-b', 'acc-a']);
+  poolCfg.poolExcludedIds = [];
+
+  // Round-robin advances cursor across healthy members; advanceCursor:false / skipRotation:true preserve cursor
+  poolCfg.poolRotationStrategy = 'round-robin';
+  assert.deepEqual(pool.selectCandidates({ modelId: 'GLM-5.2' }).map(a => a.id), ['acc-b', 'acc-a', 'acc-c']);
+  assert.deepEqual(pool.selectCandidates({ modelId: 'GLM-5.2', advanceCursor: false }).map(a => a.id), ['acc-a', 'acc-c', 'acc-b']);
+  assert.deepEqual(pool.selectCandidates({ modelId: 'GLM-5.2', skipRotation: true }).map(a => a.id), ['acc-b', 'acc-a', 'acc-c']);
+  assert.deepEqual(pool.selectCandidates({ modelId: 'GLM-5.2' }).map(a => a.id), ['acc-a', 'acc-c', 'acc-b']);
+  assert.deepEqual(pool.selectCandidates({ modelId: 'GLM-5.2' }).map(a => a.id), ['acc-c', 'acc-b', 'acc-a']);
+
+  // Model-busy cools only that model on acc-b
+  poolCfg.poolRotationStrategy = 'priority';
+  pool.recordFailure('acc-b', 'GLM-5.2', new Error('busy'), 503);
+  assert.equal(pool.evaluateAccount(accB, 'GLM-5.2').state, 'cooling');
+  assert.equal(pool.evaluateAccount(accB, 'qwen3-coder-plus').state, 'healthy');
+  assert.deepEqual(pool.selectCandidates({ modelId: 'GLM-5.2' }).map(a => a.id), ['acc-a', 'acc-c', 'acc-b']);
+  assert.deepEqual(pool.selectCandidates({ modelId: 'qwen3-coder-plus' }).map(a => a.id), ['acc-b', 'acc-a', 'acc-c']);
+
+  // 2-strike auth rejection: 1st 401 cools, 2nd 401 rejects
+  const r1 = pool.recordFailure('acc-c', 'GLM-5.2', new Error('APIG.0301'), 401);
+  assert.equal(r1.kind, 'auth-suspect');
+  assert.equal(pool.evaluateAccount(accC, 'GLM-5.2').state, 'cooling');
+  const r2 = pool.recordFailure('acc-c', 'GLM-5.2', new Error('APIG.0301'), 401);
+  assert.equal(r2.kind, 'rejected');
+  assert.equal(pool.evaluateAccount(accC, 'GLM-5.2').state, 'rejected');
+
+  // Out-of-credit resets at next Beijing midnight
+  pool.syncUsage('acc-a', { isCreditPackage: true, available: 0, totalCredit: 100 });
+  assert.equal(pool.evaluateAccount(accA).state, 'out-of-credit');
+  now += 24 * 60 * 60 * 1000;
+  assert.equal(pool.evaluateAccount(accA).state, 'healthy');
+
+  // Sweep refreshes and clears rejected if refresh succeeds
+  const sweepOut = await pool.sweep();
+  assert.equal(revivedCalled, 1);
+  assert.ok(sweepOut.summary.lastSweepAtMs > 0);
+
+  // Client UI wiring assertions
+  assert.doesNotMatch(accountPanelSrc, /<select[\s>]/);
+  for (const needle of ['/pool/save', '/pool/sweep', '/pool/reset', '多账号故障转移池', 'Round-Robin']) {
+    assert.ok(
+      accountPanelSrc.includes(needle) || readFileSync(resolve(base, 'src/client/CapabilitiesPanel.tsx'), 'utf8').includes(needle),
+      'missing pool UI control: ' + needle,
+    );
+  }
+  const diagSrc = readFileSync(resolve(base, 'src/client/DiagPanel.tsx'), 'utf8');
+  assert.match(diagSrc, /snapshot\.pool/);
+}
+
+
+// End-to-end CodeArtsAdapter.stream() failover + ensure() + post-visible guard test
+{
+  const { CodeArtsAdapter, CodeArtsPool } = await import('../lib/index.js');
+  let mode = 'failover';
+  const seenAuthHeaders = [];
+  const server = createServer((req, res) => {
+    const auth = String(req.headers['authorization'] || '');
+    seenAuthHeaders.push(auth);
+    const chunks = [];
+    req.on('data', c => chunks.push(c));
+    req.on('end', () => {
+      if (mode === 'failover') {
+        if (auth.includes('Access=AK_A')) {
+          res.statusCode = 429;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({ error: { code: 'codearts_concurrency_limited' } }));
+          return;
+        }
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'text/event-stream');
+        res.end('data: {"choices":[{"delta":{"content":"ok-from-B"}}]}\n\ndata: [DONE]\n\n');
+        return;
+      }
+      // post-visible abort test: emit visible text then abruptly drop before [DONE]
+      res.statusCode = 200;
+      res.setHeader('Content-Type', 'text/event-stream');
+      res.write('data: {"choices":[{"delta":{"content":"partial-A"}}]}\n\n');
+      res.end();
+    });
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const port = server.address().port;
+    const now = Date.now();
+    const accA = { id: 'acc-a', accessKeyId: 'AK_A', secretAccessKey: 'SK_A', expiresAt: now + 3_600_000 };
+    const accB = { id: 'acc-b', accessKeyId: 'AK_B', secretAccessKey: 'SK_B', expiresAt: now + 3_600_000 };
+    const ensuredIds = [];
+    const store = {
+      accounts: [accA, accB],
+      cooldownUntil: new Map(),
+      usedStreak: new Map(),
+      getActiveId: () => 'acc-a',
+      canRefresh: () => false,
+      ensure: async (id) => {
+        ensuredIds.push(id);
+        return id === 'acc-b' ? accB : accA;
+      },
+      orderedAccounts: () => [accA, accB],
+    };
+    const client = {
+      baseUrl: 'http://127.0.0.1:' + port,
+      store,
+      models: [{ id: 'GLM-5.2', name: 'GLM-5.2', contextWindow: 202752, maxOutputTokens: 65536 }],
+      listModels: async () => client.models,
+      openSession: async () => 'sess-1',
+      closeSession: async () => {},
+    };
+    const cfg = { poolFailoverEnabled: true, poolRotationStrategy: 'priority', poolOrder: ['acc-a', 'acc-b'], poolExcludedIds: [] };
+    const pool = new CodeArtsPool({ store, client, getPoolConfig: () => cfg });
+    const adapter = new CodeArtsAdapter(client, { getPreferences: () => cfg, pool });
+
+    const outChunks = [];
+    for await (const c of adapter.stream({ model: 'GLM-5.2', messages: [{ role: 'user', content: 'hi' }] })) {
+      outChunks.push(c);
+    }
+    assert.deepEqual(ensuredIds, ['acc-a', 'acc-b']);
+    assert.equal(outChunks.find(c => c.type === 'text')?.text, 'ok-from-B');
+    assert.equal(pool.summary().failoverCount, 1);
+    assert.equal(pool.evaluateAccount(accA).state, 'cooling');
+
+    // Post-visible mid-stream drop must throw immediately without failing over to another account
+    mode = 'midstream-drop';
+    pool.resetRuntime();
+    seenAuthHeaders.length = 0;
+    let threw = false;
+    const partial = [];
+    try {
+      for await (const c of adapter.stream({ model: 'GLM-5.2', messages: [{ role: 'user', content: 'hi' }] })) {
+        partial.push(c);
+      }
+    } catch (err) {
+      threw = /\[DONE\]/.test(err.message);
+    }
+    assert.ok(threw, 'expected [DONE] interruption error');
+    assert.equal(partial.find(c => c.type === 'text')?.text, 'partial-A');
+    assert.equal(seenAuthHeaders.length, 1, 'must NOT failover after yielding visible content');
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
 }
 
 console.log('dsh-connect-codearts static and behavioral checks passed');

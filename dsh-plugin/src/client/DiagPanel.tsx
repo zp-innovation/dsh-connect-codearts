@@ -58,6 +58,21 @@ export function DiagPanel(props: { snapshot: CodeArtsSnapshot }) {
           <span>{snapshot.visibleModelIds.length} / {snapshot.models.length}</span>
         </div>
         <div className="dsm-codearts-diag-row">
+          <span className="dsm-codearts-diag-label">多账号故障转移池</span>
+          <span className="dsm-codearts-diag-mono">
+            {snapshot.pool
+              ? (snapshot.pool.enabled ? '已启用' : '未启用')
+                + ' · 策略 ' + (snapshot.pool.strategy === 'round-robin' ? 'Round-Robin 轮换' : '优先级顺序')
+                + ' · 健康 ' + snapshot.pool.healthyCount + '/' + snapshot.pool.totalMembers
+                + ' · 冷却 ' + snapshot.pool.coolingCount
+                + ' · 耗尽 ' + snapshot.pool.outOfCreditCount
+                + ' · 排除 ' + snapshot.pool.rejectedCount
+                + ' · 切换 ' + snapshot.pool.failoverCount + ' 次 / 轮换 ' + snapshot.pool.rotationCount + ' 次'
+                + (snapshot.pool.lastSweepAtMs ? ' · 巡检 ' + new Date(snapshot.pool.lastSweepAtMs).toLocaleTimeString() : '')
+              : '未知'}
+          </span>
+        </div>
+        <div className="dsm-codearts-diag-row">
           <span className="dsm-codearts-diag-label">续期守护进程</span>
           <span>
             {snapshot.keeper
