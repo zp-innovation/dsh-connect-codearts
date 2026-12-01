@@ -1,14 +1,15 @@
+import { randomBytes } from 'node:crypto';
 import {
   BASE_URL,
   BENEFIT_CONFIG_PATH,
   CATALOG_TTL_MS,
   CREDIT_CACHE_TTL_MS,
   CREDIT_WINDOW_MS,
+  CURRENT_USER_PATH,
   ESTIMATE_GUARD_MS,
   MAX_CATALOG_BYTES,
   MAX_RESPONSE_BYTES,
   PLUGIN_VERSION,
-  PROVIDER,
   RESOURCE_URL,
   STATISTICS_PATH,
   UPSTREAM_LANGUAGE,
@@ -23,7 +24,7 @@ import {
   WELFARE_MAX_ATTEMPTS,
   WELFARE_MIN_GAP_MS,
 } from './constants.js';
-import { atomicWrite, identityOf, ledgerPath, readJson } from './store.js';
+import { atomicWrite, identityOf, ledgerPath, readJson, safeErrorMessage } from './store.js';
 import { formEncode, signRequest } from './signing.js';
 
 function asArray(value) {
@@ -134,10 +135,26 @@ function mergeModels(groups) {
   return out;
 }
 
+function mapPackageStatus(rawStatus) {
+  const val = String(rawStatus ?? '').trim().toLowerCase();
+  if (val === 'normal' || val === 'active') return 'active';
+  if (val === 'closed' || val === 'expired') return 'expired';
+  if (val === 'freeze' || val === 'frozen') return 'frozen';
+  return 'unknown';
+}
+
+function describeWelfareError(code, msg) {
+  const raw = String(msg ?? '').trim();
+  if (code === 40001 || /already|重复|已领/i.test(raw)) return 'AlreadyClaimed';
+  if (code === 40002 || /not eligible|不符合|无资格/i.test(raw)) return 'NotEligible';
+  if (code === 40003 || /exhaust|已领完|库存/i.test(raw)) return 'Unavailable';
+  return raw ? 'Failed: ' + raw : 'Failed';
+}
+
 const METER_LABELS = {
   usageDataCodeCompletions: '代码补全额度',
   usageDataChatMessages: '对话消息额度',
-  usageTokenChatMessages: '对话 token 额度',
+  usageTokenChatMessages: '对话 Token 额度',
   usageTotalPackageCredit: '套餐积分',
   usageBasicPackageCredit: '基础包积分',
   usageOnDemandPackageCredit: '按需付费积分',
@@ -154,6 +171,7 @@ export class CodeArtsUpstreamClient {
     this.modelWarnings = [];
     this.usageCache = new Map();
     this.welfareCache = undefined;
+    this.welfareCacheByAccount = new Map();
     this.sessionOpen = options.sessionOpen;
     this.sessionClose = options.sessionClose;
     this.clockNow = options.clockNow ?? (() => Date.now());
@@ -174,7 +192,7 @@ export class CodeArtsUpstreamClient {
   }
 
   async signedFetch(url, init = {}, options = {}) {
-    const credential = options.credential ?? await this.store.ensure();
+    const credential = options.credential ?? await this.store.ensure(options.accountId);
     const headers = [
       ['Accept', 'application/json'],
       ['X-Language', UPSTREAM_LANGUAGE],
@@ -185,11 +203,26 @@ export class CodeArtsUpstreamClient {
     const signed = signRequest(init.method ?? 'GET', url, headers, init.body ?? '', credential, Boolean(options.includeHost), options);
     const outgoing = new Headers(Object.fromEntries(signed));
     outgoing.set('user-agent', 'CodeArts-DSH/' + PLUGIN_VERSION);
-    return fetch(url, {
+    const response = await fetch(url, {
       ...init,
       headers: outgoing,
-      signal: options.signal ?? init.signal,
+      signal: options.signal ?? init.signal ?? AbortSignal.timeout(20000),
     });
+
+    if (!options._retried && !options.skipAuthRetry && (response.status === 401 || response.status === 403)) {
+      const id = credential.id || identityOf(credential);
+      if (this.store.canRefresh?.(credential)) {
+        const preview = await response.clone().text().catch(() => '');
+        if (response.status === 401 || /APIG\.030[13]|APIG\.0602|invalid_iam_token|expired/i.test(preview)) {
+          try {
+            await this.store.forceRefresh(id, credential.securityToken);
+            const updated = this.store.findAccount?.(id) ?? await this.store.ensure(id);
+            return this.signedFetch(url, init, { ...options, credential: updated, _retried: true });
+          } catch {}
+        }
+      }
+    }
+    return response;
   }
 
   async readJsonResponse(response, limit = MAX_RESPONSE_BYTES) {
@@ -197,6 +230,25 @@ export class CodeArtsUpstreamClient {
     if (text.length > limit) throw new Error('CodeArts 上游响应超出限制');
     try { return JSON.parse(text); }
     catch { throw new Error('CodeArts 上游响应不是合法 JSON'); }
+  }
+
+  async fetchCurrentUser(credential) {
+    try {
+      const response = await this.signedFetch(this.baseUrl + CURRENT_USER_PATH, {
+        method: 'GET',
+        headers: { 'Content-Type': 'application/json', 'Agent-Type': 'PromptCenter' },
+      }, { credential, skipAuthRetry: true, signal: AbortSignal.timeout(10000) });
+      if (!response.ok) return null;
+      const json = await this.readJsonResponse(response);
+      const data = json?.data ?? json ?? {};
+      const userId = String(firstDefined(data.user_id, data.userId, '') ?? '').trim();
+      const userName = String(firstDefined(data.user_name, data.userName, data.nick_name, data.nickName, '') ?? '').trim();
+      const domainId = String(firstDefined(data.domain_id, data.domainId, '') ?? '').trim();
+      if (!userId && !userName && !domainId) return null;
+      return { userId, userName, domainId };
+    } catch {
+      return null;
+    }
   }
 
   async refreshModels(force = false) {
@@ -285,16 +337,22 @@ export class CodeArtsUpstreamClient {
     const seen = new Set();
     const add = (name, remain, total, used, expireAt, unit = '积分') => {
       const value = finiteNumber(remain);
-      if (!(value > 0)) return;
       const totalValue = finiteOptional(total);
+      if (!(value > 0) && !(totalValue !== undefined && totalValue > 0)) return;
+      const effTotal = totalValue !== undefined && totalValue > 0 ? totalValue : value;
       const usedValue = finiteOptional(used);
+      const effUsed = usedValue !== undefined && usedValue >= 0
+        ? usedValue
+        : (effTotal > value ? Math.max(0, effTotal - value) : 0);
+      const percent = effTotal > 0 ? Math.min(100, Math.max(0, Math.round((effUsed / effTotal) * 100))) : 0;
       const row = {
         name: String(name ?? '积分'),
         remain: value,
         startAt: null,
         expireAt: validExpiry(expireAt, now) ? expireAt : null,
-        total: totalValue !== undefined && totalValue > 0 ? totalValue : value,
-        used: usedValue !== undefined && usedValue >= 0 ? usedValue : (totalValue && totalValue > value ? Math.max(0, totalValue - value) : 0),
+        total: effTotal,
+        used: effUsed,
+        percent,
         unit: String(unit || '积分'),
       };
       const key = row.name + ':' + compact(row.remain) + ':' + String(row.expireAt ?? '');
@@ -321,13 +379,15 @@ export class CodeArtsUpstreamClient {
     for (const [mName, metric] of metricMap.entries()) {
       const label = METER_LABELS[mName] || mName;
       const remain = finiteOptional(firstDefined(metric.package_credit_remain, metric.remain, metric.creditRemaining, metric.value));
-      if (remain === undefined || !(remain > 0)) continue;
       const total = finiteOptional(firstDefined(metric.package_credit_amount, metric.total, metric.creditTotal));
       const used = finiteOptional(firstDefined(metric.package_credit_used, metric.used, metric.creditUsed));
       if (mName === 'usageTotalPackageCredit') {
-        totalRow = { label, total, used, remain };
+        if (remain !== undefined || (total !== undefined && total > 0)) {
+          totalRow = { label, total, used, remain: remain ?? 0 };
+        }
         continue;
       }
+      if (remain === undefined || (!(remain > 0) && !(total && total > 0))) continue;
       partsSum += remain;
       anyPart = true;
       add(label, remain, total, used, fallbackExpiry, '积分');
@@ -354,15 +414,16 @@ export class CodeArtsUpstreamClient {
     }
 
     const totalRemain = totalRow ? totalRow.remain : finiteNumber(getRoot('usageTotalPackageCredit', 'package_credit_remain', 'creditRemain'));
+    const totalAmount = totalRow?.total ?? finiteOptional(getRoot('package_credit_total', 'creditTotal'));
     const duplicateTotal = anyPart && totalRemain > 0 && Math.abs(partsSum - totalRemain) <= Math.max(Math.abs(totalRemain) * 1e-6, Number.EPSILON);
-    const expiring = finiteNumber(firstDefined(root.package_credit_expiring_amount, root.expiringAmount));
+    const expiring = finiteNumber(firstDefined(root.package_credit_expiring_amount, root.expiringAmount, metricMap.get('usageTotalPackageCredit')?.package_credit_expiring_amount));
 
-    if (!duplicateTotal && totalRemain > 0) {
+    if (!duplicateTotal && (totalRemain > 0 || (totalAmount !== undefined && totalAmount > 0))) {
       const expiry = expiring > 0 ? now + CREDIT_WINDOW_MS - ESTIMATE_GUARD_MS : fallbackExpiry;
       add(
         '套餐积分',
         totalRemain,
-        totalRow?.total ?? firstDefined(root.package_credit_total, root.creditTotal),
+        totalAmount,
         totalRow?.used,
         expiry,
         '积分',
@@ -397,7 +458,7 @@ export class CodeArtsUpstreamClient {
   }
 
   async usage(options = {}) {
-    const credential = options.credential ?? await this.store.ensure();
+    const credential = options.credential ?? await this.store.ensure(options.accountId);
     const accountId = credential.id || identityOf(credential);
     const now = this.clockNow();
     const cached = this.usageCache.get(accountId);
@@ -416,27 +477,46 @@ export class CodeArtsUpstreamClient {
     const data = await this.readJsonResponse(response);
     const root = data?.data ?? data ?? {};
     const credits = this.creditRows(root);
+    const metrics = asArray(root.metrics);
+    const totalMetric = metrics.find(m => m?.name === 'usageTotalPackageCredit' || m?.key === 'package_credit_remain');
+    const tokenMetric = metrics.find(m => m?.name === 'usageTokenChatMessages');
+
     const sumFromRows = credits.reduce((acc, row) => acc + finiteNumber(row.remain), 0);
     const rawAvailable = finiteNumber(firstDefined(
+      totalMetric?.package_credit_remain,
       root.package_credit_remain,
       root.creditRemain,
       root.available,
-      asArray(root.metrics).find?.(m => m?.key === 'package_credit_remain' || m?.name === 'usageTotalPackageCredit')?.package_credit_remain,
-      asArray(root.metrics).find?.(m => m?.key === 'package_credit_remain')?.value,
     ));
     const available = sumFromRows > 0 ? sumFromRows : rawAvailable;
 
+    const totalCredit = finiteOptional(totalMetric?.package_credit_amount)
+      ?? (credits.length ? credits.reduce((acc, r) => acc + finiteNumber(r.total), 0) : undefined);
+    const usedCredit = finiteOptional(totalMetric?.package_credit_used)
+      ?? (credits.length ? credits.reduce((acc, r) => acc + finiteNumber(r.used), 0) : undefined);
+    const rawPct = finiteOptional(totalMetric?.value);
+    const usagePercent = rawPct !== undefined
+      ? Math.min(100, Math.max(0, Math.round(rawPct)))
+      : (totalCredit && totalCredit > 0 && usedCredit !== undefined
+        ? Math.min(100, Math.max(0, Math.round((usedCredit / totalCredit) * 100)))
+        : undefined);
+
     const pkg = root.package && typeof root.package === 'object' ? root.package : null;
     const planName = String(firstDefined(
-      pkg?.package_name_en,
       pkg?.package_name_cn,
+      pkg?.package_name_en,
       root.plan_name,
       root.planName,
       root.subscription?.planName,
     ) ?? '').trim();
+    const planStatus = mapPackageStatus(pkg?.status ?? root.status);
+    const isCreditPackage = Boolean(pkg?.is_credit_package ?? (totalCredit !== undefined && totalCredit > 0) ?? credits.length > 0);
+    const isTokenPackage = Boolean(pkg?.is_token_package);
+    const resetDate = String(firstDefined(root.end_date, root.endDate, pkg?.end_time, '') ?? '').trim();
+    const packageUrl = String(firstDefined(pkg?.package_url, root.package_url, '') ?? '').trim();
 
     const wallets = [];
-    for (const metric of asArray(root.metrics)) {
+    for (const metric of metrics) {
       const mName = String(firstDefined(metric?.name, metric?.key, '') ?? '').trim();
       if (!mName || metric?.show === false || metric?.show === 'false') continue;
       const remain = finiteOptional(metric.package_credit_remain);
@@ -455,24 +535,53 @@ export class CodeArtsUpstreamClient {
       });
     }
 
+    const tokenQuota = tokenMetric && (finiteNumber(tokenMetric.package_token_amount) > 1 || finiteNumber(tokenMetric.usage_token_num) > 0)
+      ? {
+          usedTokens: finiteNumber(tokenMetric.usage_token_num),
+          totalTokens: finiteNumber(tokenMetric.package_token_amount),
+          remainTokens: Math.max(0, finiteNumber(tokenMetric.package_token_amount) - finiteNumber(tokenMetric.usage_token_num)),
+        }
+      : undefined;
+
     const expiringRows = credits.filter(r => typeof r.expireAt === 'number' && validExpiry(r.expireAt, now));
-    const expiring7dAmount = expiringRows.reduce((acc, r) => acc + finiteNumber(r.remain), 0);
+    const metricExpiring = finiteNumber(firstDefined(totalMetric?.package_credit_expiring_amount, root.package_credit_expiring_amount));
+    const expiring7dAmount = Math.max(
+      expiringRows.reduce((acc, r) => acc + finiteNumber(r.remain), 0),
+      metricExpiring,
+    );
     const nearestExpireAt = expiringRows.length
       ? Math.min(...expiringRows.map(r => r.expireAt))
       : null;
 
+    let availableView;
+    if (available > 0) availableView = '可用 ' + compact(available) + ' 积分';
+    else if (totalCredit && totalCredit > 0) availableView = '积分已用尽 (0 / ' + compact(totalCredit) + ')';
+    else if (isTokenPackage && tokenQuota) availableView = 'Token 套餐（剩余 ' + compact(tokenQuota.remainTokens) + '）';
+    else availableView = '暂无可用积分';
+
     const snapshot = {
       available,
-      availableView: available > 0 ? '可用 ' + compact(available) + ' 积分' : '暂无可用积分',
+      availableView,
       planName,
+      planStatus,
+      isCreditPackage,
+      isTokenPackage,
+      ...(totalCredit !== undefined ? { totalCredit } : {}),
+      ...(usedCredit !== undefined ? { usedCredit } : {}),
+      ...(usagePercent !== undefined ? { usagePercent } : {}),
+      ...(resetDate ? { resetDate } : {}),
+      ...(packageUrl ? { packageUrl } : {}),
+      fetchedAt: now,
       source: 'account',
       credits,
-      sources: [{ name: 'account', label: '账号主额度', remain: available, unit: '积分' }],
+      sources: [{ name: 'account', label: '账号主额度', remain: available, total: totalCredit, used: usedCredit, unit: '积分' }],
       wallets,
+      ...(tokenQuota ? { tokenQuota } : {}),
       subscription: {
         planName,
         planCode: String(pkg?.spec_code ?? ''),
-        resetDate: String(root.end_date ?? ''),
+        resetDate,
+        status: planStatus,
       },
       ...(expiring7dAmount > 0 ? { expiring7dAmount } : {}),
       nearestExpireAt,
@@ -482,19 +591,116 @@ export class CodeArtsUpstreamClient {
     return snapshot;
   }
 
-  async welfareCampaigns(force = false) {
-    const now = this.clockNow();
-    if (!force && this.welfareCache && now - this.welfareCache.atMs < WELFARE_CACHE_TTL_MS) {
-      return this.welfareCache.value;
+  /** 并发拉取所有可签名账号的积分，并汇总跨账号总池。 */
+  async usageForAllAccounts(force = false) {
+    const allAccounts = (this.store.accounts ?? []).filter(a => a && a.accessKeyId && a.secretAccessKey && a.loginType !== 'web-cookie');
+    const activeId = this.store.getActiveId?.();
+    await Promise.allSettled(allAccounts.map(async acc => {
+      const id = acc.id || identityOf(acc);
+      if (acc.needsRelogin) return;
+      try {
+        const cred = await this.store.ensure(id);
+        await this.usage({ credential: cred, force });
+      } catch (err) {
+        this.usageCache.set(id, {
+          atMs: this.clockNow(),
+          credits: this.usageCache.get(id)?.credits,
+          error: safeErrorMessage(err),
+        });
+      }
+    }));
+
+    let totalAvailable = 0;
+    let totalQuota = 0;
+    let totalUsed = 0;
+    let totalExpiring7d = 0;
+    let nearestExpireAt = null;
+    let loadedCount = 0;
+
+    for (const acc of allAccounts) {
+      const id = acc.id || identityOf(acc);
+      const cached = this.usageCache.get(id)?.credits;
+      if (!cached) continue;
+      loadedCount += 1;
+      totalAvailable += finiteNumber(cached.available);
+      totalQuota += finiteNumber(cached.totalCredit, cached.available);
+      totalUsed += finiteNumber(cached.usedCredit);
+      totalExpiring7d += finiteNumber(cached.expiring7dAmount);
+      if (typeof cached.nearestExpireAt === 'number' && cached.nearestExpireAt > 0) {
+        nearestExpireAt = nearestExpireAt === null
+          ? cached.nearestExpireAt
+          : Math.min(nearestExpireAt, cached.nearestExpireAt);
+      }
     }
-    const url = this.apiBase + WELFARE_DELIVERY_PATH;
+
+    const activeCache = activeId ? this.usageCache.get(activeId) : undefined;
+    return {
+      activeCredits: activeCache?.credits,
+      activeError: activeCache?.error,
+      summary: {
+        totalAvailable,
+        totalQuota,
+        totalUsed,
+        totalExpiring7d,
+        nearestExpireAt,
+        accountCount: allAccounts.length,
+        loadedCount,
+      },
+    };
+  }
+
+  async welfareRequest(path, method, credential, bodyObj, signal) {
+    const url = this.baseUrl + path;
+    const body = bodyObj !== undefined ? JSON.stringify(bodyObj) : undefined;
+    const headers = {
+      'Content-Type': 'application/json',
+      'X-Language': 'zh-cn',
+      'x-snap-traceid': randomBytes(16).toString('hex'),
+      'Agent-Type': 'PromptCenter',
+      ...(credential.securityToken ? { 'x-auth-token': credential.securityToken } : {}),
+    };
     const response = await this.signedFetch(url, {
-      method: 'GET',
-      headers: { 'Content-Type': 'application/json', 'Agent-Type': 'PromptCenter' },
-    }, { includeHost: true, domainless: true });
-    if (!response.ok) return this.welfareCache?.value ?? [];
-    const data = await this.readJsonResponse(response).catch(() => ({}));
-    if (finiteNumber(data?.code, -1) !== 0) return this.welfareCache?.value ?? [];
+      method,
+      headers,
+      ...(body !== undefined ? { body } : {}),
+    }, { credential, includeHost: false, domainless: false, signal });
+    const text = await response.text().catch(() => '');
+    if (!response.ok) {
+      throw new Error('HTTP ' + response.status + (text ? '：' + text.slice(0, 200) : ''));
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      throw new Error('福利接口返回非 JSON：' + text.slice(0, 200));
+    }
+    return parsed;
+  }
+
+  async welfareCampaigns(force = false, options = {}) {
+    const credential = options.credential ?? await this.store.ensure(options.accountId);
+    const accountId = credential.id || identityOf(credential);
+    const now = this.clockNow();
+    const acctCached = this.welfareCacheByAccount.get(accountId);
+    if (!force && acctCached && now - acctCached.atMs < WELFARE_CACHE_TTL_MS) {
+      this.welfareCache = acctCached;
+      return acctCached.value;
+    }
+
+    let data;
+    try {
+      data = await this.welfareRequest(WELFARE_DELIVERY_PATH, 'GET', credential, undefined, options.signal);
+    } catch (err) {
+      if (acctCached?.value) return acctCached.value;
+      throw err;
+    }
+
+    const code = finiteNumber(data?.code, 0);
+    if (code !== 0 && data?.code !== undefined) {
+      const msg = String(data?.message ?? data?.error_msg ?? 'code=' + code);
+      if (acctCached?.value) return acctCached.value;
+      throw new Error('获取福利活动失败：' + msg);
+    }
     const rows = asArray(firstDefined(data?.data?.items, data?.data?.campaigns, data?.campaigns, data?.data));
     const mapped = rows.map(row => {
       const id = String(firstDefined(row.campaignId, row.id) ?? '');
@@ -511,7 +717,9 @@ export class CodeArtsUpstreamClient {
         benefitUnit: String(firstDefined(row.benefitUnit, row.benefit_unit, '')),
       };
     }).filter(row => row.id);
-    this.welfareCache = { atMs: now, value: mapped };
+    const entry = { atMs: now, value: mapped };
+    this.welfareCacheByAccount.set(accountId, entry);
+    this.welfareCache = entry;
     return mapped;
   }
 
@@ -536,9 +744,10 @@ export class CodeArtsUpstreamClient {
     };
   }
 
-  async claim(campaignId) {
+  async claim(campaignId, options = {}) {
     const id = String(campaignId ?? '');
     if (!id) return 'NotEligible';
+    const credential = options.credential ?? await this.store.ensure(options.accountId);
     const now = this.clockNow();
     const dayKey = String(Math.floor((now + WELFARE_DAY_OFFSET_MS) / 86400000));
     const ledger = readJson(ledgerPath(), { version: WELFARE_LEDGER_VERSION, day: dayKey, attempts: {}, lastAttemptMs: 0, accepted: false, campaigns: {} });
@@ -548,7 +757,7 @@ export class CodeArtsUpstreamClient {
     ledger.attempts ??= {};
     ledger.campaigns ??= {};
     const attempt = ledger.attempts[dayKey] ?? { count: 0, lastAt: 0 };
-    if (finiteNumber(attempt.count) >= WELFARE_MAX_ATTEMPTS || now - finiteNumber(attempt.lastAt) < WELFARE_MIN_GAP_MS) {
+    if (finiteNumber(attempt.count) >= WELFARE_MAX_ATTEMPTS || (!options.ignoreMinGap && now - finiteNumber(attempt.lastAt) < WELFARE_MIN_GAP_MS)) {
       return 'Skipped';
     }
     attempt.count = finiteNumber(attempt.count) + 1;
@@ -562,37 +771,56 @@ export class CodeArtsUpstreamClient {
     ledger.campaigns[idempotentKey] = { campaignId: id, idempotentKey, claimed: false, confirmed: false, createdAt: now };
     atomicWrite(ledgerPath(), ledger);
 
-    const claimResponse = await this.signedFetch(this.apiBase + WELFARE_CLAIM_PATH, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Agent-Type': 'PromptCenter' },
-      body: JSON.stringify({ campaignId: id, idempotentKey, channel: 'IDE' }),
-    }, { includeHost: true, domainless: true });
-    const claimJson = await this.readJsonResponse(claimResponse).catch(() => ({}));
-    if (finiteNumber(claimJson?.code, -1) !== 0 || String(claimJson?.data?.campaignId ?? id) !== id) {
-      ledger.lastOutcome = 'Skipped';
+    let claimJson;
+    try {
+      claimJson = await this.welfareRequest(WELFARE_CLAIM_PATH, 'POST', credential, {
+        campaignId: Number(id) || id,
+        idempotentKey,
+        channel: 'IDE',
+      });
+    } catch (err) {
+      const outcome = 'Failed: ' + safeErrorMessage(err);
+      ledger.lastOutcome = outcome;
       atomicWrite(ledgerPath(), ledger);
-      return 'Skipped';
+      return outcome;
+    }
+
+    const claimCode = finiteNumber(claimJson?.code, 0);
+    if (claimCode !== 0 && claimJson?.code !== undefined) {
+      const outcome = describeWelfareError(claimCode, claimJson?.message);
+      ledger.lastOutcome = outcome;
+      if (outcome === 'AlreadyClaimed') ledger.accepted = true;
+      atomicWrite(ledgerPath(), ledger);
+      return outcome;
     }
     ledger.campaigns[idempotentKey].claimed = true;
     atomicWrite(ledgerPath(), ledger);
 
-    const confirmResponse = await this.signedFetch(this.apiBase + WELFARE_CONFIRM_PATH, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Agent-Type': 'PromptCenter' },
-      body: JSON.stringify({ campaignId: id }),
-    }, { includeHost: true, domainless: true });
-    const confirmJson = await this.readJsonResponse(confirmResponse).catch(() => ({}));
-    if (finiteNumber(confirmJson?.code, -1) !== 0) {
-      ledger.lastOutcome = 'Skipped';
+    let confirmJson;
+    try {
+      confirmJson = await this.welfareRequest(WELFARE_CONFIRM_PATH, 'POST', credential, {
+        campaignId: Number(id) || id,
+      });
+    } catch (err) {
+      const outcome = 'Failed: ' + safeErrorMessage(err);
+      ledger.lastOutcome = outcome;
       atomicWrite(ledgerPath(), ledger);
-      return 'Skipped';
+      return outcome;
+    }
+
+    const confirmCode = finiteNumber(confirmJson?.code, 0);
+    if (confirmCode !== 0 && confirmJson?.code !== undefined) {
+      const outcome = describeWelfareError(confirmCode, confirmJson?.message);
+      ledger.lastOutcome = outcome;
+      atomicWrite(ledgerPath(), ledger);
+      return outcome;
     }
     ledger.campaigns[idempotentKey].confirmed = true;
     atomicWrite(ledgerPath(), ledger);
 
-    const after = await this.welfareCampaigns();
+    const after = await this.welfareCampaigns(true, { credential }).catch(() => []);
     const row = after.find(item => item.id === id);
-    if (!row || row.claimable || !['CONFIRMED', 'CONSUMED'].includes(row.status)) {
+    if (row && (row.claimable || !['CONFIRMED', 'CONSUMED'].includes(row.status))) {
       ledger.lastOutcome = 'Pending';
       atomicWrite(ledgerPath(), ledger);
       return 'Pending';

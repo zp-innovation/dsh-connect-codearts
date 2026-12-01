@@ -3,8 +3,15 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
-import { MAX_TOKEN_LENGTH } from './constants.js';
-import { refreshWithDpop } from './oauth.js';
+import {
+  DESKTOP_SYNC_TTL_MS,
+  MAX_TOKEN_LENGTH,
+  REFRESH_SKEW_MS,
+  REFRESH_TRANSIENT_COOLDOWN_MS,
+  REFRESH_USED_MAX_STREAK,
+} from './constants.js';
+import { hasDpopPrivateKey, normalizeDpopKeyPair, refreshWithDpop } from './oauth.js';
+import { withRefreshLock } from './refresh-lock.js';
 
 export function safeErrorMessage(error) {
   const raw = error instanceof Error ? error.message : String(error ?? 'unknown error');
@@ -13,11 +20,11 @@ export function safeErrorMessage(error) {
     .replace(/(\b(?:token|access_token|refresh_token|accessToken|refreshToken|secretAccessKey|secretKey|authorization)\s*[:=]\s*)["']?[^\s"',}]+["']?/gi, '$1[redacted]');
 }
 
-function dshRootDir() {
+export function dshRootDir() {
   return process.env.DSH_STATE_DIR || process.env.XDG_STATE_HOME || join(homedir(), '.dsh');
 }
 
-function stateDir() {
+export function stateDir() {
   return join(dshRootDir(), 'dsh-connect-codearts');
 }
 
@@ -78,6 +85,12 @@ export function displayNameOf(credential) {
   return tail ? 'AK ···' + tail : identityOf(credential);
 }
 
+export function credentialCanRefresh(credential) {
+  if (!credential?.refreshToken) return false;
+  if (hasDpopPrivateKey(credential)) return true;
+  return typeof globalThis.__codeartsHostCredentialRefresh === 'function';
+}
+
 export function redactCredential(credential) {
   if (!credential) return { configured: false };
   const expiresAt = credential.expiresAt || null;
@@ -91,12 +104,15 @@ export function redactCredential(credential) {
     expired: Boolean(expiresAt && expiresAt <= Date.now()),
     hasSecurityToken: Boolean(credential.securityToken),
     hasRefreshToken: Boolean(credential.refreshToken),
-    hasDpop: Boolean(credential.oauthContext?.dpopKeyPair || credential.dpopPrivateKey),
+    hasDpop: hasDpopPrivateKey(credential),
+    hasPkce: Boolean(credential.oauthContext?.pkcePair?.codeVerifier),
     hasWebCookies: Array.isArray(credential.webCookies) && credential.webCookies.length > 0,
     cookieCount: Array.isArray(credential.webCookies) ? credential.webCookies.length : 0,
-    canRefresh: Boolean(credential.refreshToken && credential.oauthContext?.pkcePair?.codeVerifier),
+    canRefresh: credentialCanRefresh(credential),
     needsRelogin: Boolean(credential.needsRelogin),
     needsReloginReason: credential.needsReloginReason ?? null,
+    lastRefreshAt: credential.lastRefreshAt ?? null,
+    lastRefreshError: credential.lastRefreshError ?? null,
     updatedAt: credential.updatedAt ?? null,
   };
 }
@@ -299,10 +315,25 @@ export function normalizeCredential(input, meta = {}) {
       oauthContext: source.loginContext ?? source.oauthContext ?? source.oauth_context ?? null,
     };
   }
+  const clientId = String(source.clientId ?? source.client_id ?? source.oauthContext?.clientId ?? '').trim();
   const rawOauth = source.oauthContext ?? source.oauth_context ?? null;
-  const oauthContext = rawOauth && typeof rawOauth === 'object'
-    ? rawOauth
-    : (source.dpopPrivateKey || source.dpop_key_pair ? { dpopKeyPair: source.dpopPrivateKey ?? source.dpop_key_pair } : null);
+  let oauthContext = rawOauth && typeof rawOauth === 'object' ? { ...rawOauth } : null;
+  const topLevelDpop = source.dpopPrivateKey ?? source.dpop_key_pair ?? source.dpopKeyPair;
+  if (!oauthContext && topLevelDpop) {
+    oauthContext = { dpopKeyPair: normalizeDpopKeyPair(topLevelDpop) };
+  } else if (oauthContext) {
+    const dpopSrc = oauthContext.dpopKeyPair ?? oauthContext.dpopPrivateKey ?? topLevelDpop;
+    if (dpopSrc) {
+      oauthContext.dpopKeyPair = normalizeDpopKeyPair(dpopSrc);
+    }
+    if (clientId && !oauthContext.clientId) {
+      oauthContext.clientId = clientId;
+    }
+  }
+  if (oauthContext && clientId && !oauthContext.clientId) {
+    oauthContext.clientId = clientId;
+  }
+
   const credential = {
     id: String(source.id || '').trim() || undefined,
     accessKeyId: String(findAlias(source, ALIASES.accessKeyId) ?? '').trim(),
@@ -314,7 +345,7 @@ export function normalizeCredential(input, meta = {}) {
     userId: String(findAlias(source, ALIASES.userId) ?? '').trim(),
     userName: String(findAlias(source, ALIASES.userName) ?? '').trim(),
     loginType: String(source.loginType ?? source.login_type ?? ''),
-    clientId: String(source.clientId ?? source.client_id ?? '').trim(),
+    clientId: clientId || (oauthContext?.clientId ? String(oauthContext.clientId) : ''),
     oauthContext,
     source: meta.source || source.source || 'manual',
     needsRelogin: false,
@@ -442,19 +473,30 @@ function desktopJsonCandidatePaths() {
   return list;
 }
 
+function isLegacyDpopBugReason(reason) {
+  return /OPENSSL_internal|NO_START_LINE|PKCE|DPoP|PEM routines/i.test(String(reason || ''));
+}
+
 export class CodeArtsCredentialStore {
-  constructor() {
+  constructor(options = {}) {
     this.accounts = [];
     this.activeId = '';
     this.current = null;
-    this.reloadFromDisk();
+    this.inflightRefresh = new Map();
+    this.cooldownUntil = new Map();
+    this.usedStreak = new Map();
+    this.lastDesktopSyncAttempt = 0;
+    this.refreshFn = options.refreshFn ?? refreshWithDpop;
+    this.onAfterRefresh = options.onAfterRefresh;
+    this.onRefreshWarning = options.onRefreshWarning;
+    this.reloadFromDisk({ healLegacyStale: true });
   }
 
-  reloadFromDisk() {
+  reloadFromDisk(options = {}) {
     const legacy = readJson(credentialPath(), null);
     const vault = readJson(accountsPath(), null);
     if (vault && Array.isArray(vault.accounts)) {
-      this.accounts = vault.accounts.filter(item => item && item.accessKeyId && item.secretAccessKey);
+      this.accounts = vault.accounts.filter(item => item && (item.accessKeyId || item.loginType === 'web-cookie'));
       this.activeId = typeof vault.activeId === 'string' ? vault.activeId : '';
     } else if (legacy && legacy.accessKeyId && legacy.secretAccessKey) {
       const normalized = { ...legacy, id: legacy.id || identityOf(legacy), source: legacy.source || 'manual' };
@@ -465,8 +507,22 @@ export class CodeArtsCredentialStore {
       this.accounts = [];
       this.activeId = '';
     }
-    this.current = this.accounts.find(a => a.id === this.activeId) || this.accounts[0] || legacy || null;
+
+    let healed = false;
+    for (const acc of this.accounts) {
+      if (acc.oauthContext?.dpopKeyPair) {
+        acc.oauthContext.dpopKeyPair = normalizeDpopKeyPair(acc.oauthContext.dpopKeyPair);
+      }
+      if (options.healLegacyStale && acc.needsRelogin && isLegacyDpopBugReason(acc.needsReloginReason) && this.canRefresh(acc)) {
+        acc.needsRelogin = false;
+        acc.needsReloginReason = null;
+        acc.lastRefreshError = null;
+        healed = true;
+      }
+    }
+    this.current = this.accounts.find(a => (a.id || identityOf(a)) === this.activeId) || this.accounts[0] || legacy || null;
     if (this.current && !this.activeId) this.activeId = this.current.id || identityOf(this.current);
+    if (healed) this.persistAll();
   }
 
   persistAll() {
@@ -478,6 +534,11 @@ export class CodeArtsCredentialStore {
 
   get() {
     return this.current;
+  }
+
+  findAccount(accountId) {
+    if (!accountId) return this.get();
+    return this.accounts.find(a => (a.id || identityOf(a)) === accountId) || null;
   }
 
   getActiveId() {
@@ -499,11 +560,18 @@ export class CodeArtsCredentialStore {
         userName: acc.userName || '',
         expiresAt: expiresAt || undefined,
         expired: Boolean(expiresAt && expiresAt <= Date.now()),
-        canRefresh: Boolean(acc.refreshToken && acc.oauthContext?.pkcePair?.codeVerifier),
+        canRefresh: this.canRefresh(acc),
+        hasDpop: hasDpopPrivateKey(acc),
+        hasPkce: Boolean(acc.oauthContext?.pkcePair?.codeVerifier),
+        loginType: acc.loginType || undefined,
         hasWebCookies: Array.isArray(acc.webCookies) && acc.webCookies.length > 0,
         cookieCount: Array.isArray(acc.webCookies) ? acc.webCookies.length : 0,
         needsRelogin: Boolean(acc.needsRelogin),
         needsReloginReason: acc.needsReloginReason ?? null,
+        lastRefreshAt: acc.lastRefreshAt ?? null,
+        lastRefreshError: acc.lastRefreshError ?? null,
+        refreshCooldownUntil: this.cooldownUntil.get(id) ?? null,
+        usedStreak: this.usedStreak.get(id) ?? 0,
         updatedAt: acc.updatedAt || undefined,
         current: id === active,
       };
@@ -516,15 +584,47 @@ export class CodeArtsCredentialStore {
     credential.id = id;
     const idx = this.accounts.findIndex(a => (a.id || identityOf(a)) === id);
     if (idx >= 0) {
-      credential.createdAt = this.accounts[idx].createdAt || credential.createdAt;
+      const prev = this.accounts[idx];
+      credential.createdAt = prev.createdAt || credential.createdAt;
+      if (credential.refreshToken && !hasDpopPrivateKey(credential) && hasDpopPrivateKey(prev)) {
+        credential.oauthContext = prev.oauthContext;
+        if (!credential.clientId && prev.clientId) credential.clientId = prev.clientId;
+      }
       this.accounts[idx] = credential;
     } else {
       this.accounts.push(credential);
     }
+    this.usedStreak.delete(id);
+    this.cooldownUntil.delete(id);
     this.activeId = id;
     this.current = credential;
     this.persistAll();
     return redactCredential(credential);
+  }
+
+  updateAccountIdentity(accountId, info = {}) {
+    const acc = this.findAccount(accountId);
+    if (!acc) return null;
+    const prevId = acc.id || identityOf(acc);
+    if (info.domainId && !acc.domainId) acc.domainId = String(info.domainId).trim();
+    if (info.userId && !acc.userId) acc.userId = String(info.userId).trim();
+    if (info.userName && (!acc.userName || acc.userName.startsWith('AK '))) acc.userName = String(info.userName).trim();
+    const nextId = identityOf(acc);
+    if (nextId !== prevId) {
+      const dupIdx = this.accounts.findIndex(a => (a.id || identityOf(a)) === nextId && a !== acc);
+      if (dupIdx >= 0) {
+        const dup = this.accounts[dupIdx];
+        if (!acc.oauthContext && dup.oauthContext) acc.oauthContext = dup.oauthContext;
+        acc.createdAt = dup.createdAt || acc.createdAt;
+        this.accounts.splice(dupIdx, 1);
+      }
+      acc.id = nextId;
+      if (this.activeId === prevId) this.activeId = nextId;
+    }
+    acc.updatedAt = Date.now();
+    this.current = this.accounts.find(a => (a.id || identityOf(a)) === this.activeId) || this.current;
+    this.persistAll();
+    return redactCredential(acc);
   }
 
   /**
@@ -565,6 +665,8 @@ export class CodeArtsCredentialStore {
     const targetId = String(id || this.getActiveId() || '').trim();
     if (!targetId) return this.listAccounts();
     this.accounts = this.accounts.filter(a => (a.id || identityOf(a)) !== targetId);
+    this.usedStreak.delete(targetId);
+    this.cooldownUntil.delete(targetId);
     if (this.activeId === targetId || !this.accounts.some(a => (a.id || identityOf(a)) === this.activeId)) {
       this.current = this.accounts[0] || null;
       this.activeId = this.current ? (this.current.id || identityOf(this.current)) : '';
@@ -581,54 +683,89 @@ export class CodeArtsCredentialStore {
   }
 
   orderedAccounts(poolFailoverEnabled = false) {
-    if (!this.accounts.length) return this.current ? [this.current] : [];
-    const active = this.current || this.accounts[0];
+    const usable = this.accounts.filter(a => a && a.accessKeyId && a.secretAccessKey && a.loginType !== 'web-cookie');
+    if (!usable.length) return this.current?.accessKeyId ? [this.current] : [];
+    const active = (this.current && this.current.accessKeyId ? this.current : null) || usable[0];
     if (!poolFailoverEnabled) return active ? [active] : [];
     const activeId = active.id || identityOf(active);
-    return [active, ...this.accounts.filter(a => (a.id || identityOf(a)) !== activeId)];
+    return [active, ...usable.filter(a => (a.id || identityOf(a)) !== activeId)];
+  }
+
+  readDesktopRawCandidates() {
+    const out = [];
+    for (const item of desktopEncCandidatePaths()) {
+      try {
+        const raw = decryptCodeArtsSecretFile(item.file, item.userDataDir);
+        if (raw && typeof raw === 'object') {
+          out.push({ raw, key: item.file, source: 'CodeArts 桌面端 (secretStorage)' });
+        }
+      } catch {}
+    }
+    for (const file of desktopJsonCandidatePaths()) {
+      if (!existsSync(file)) continue;
+      const raw = readJson(file, null);
+      if (raw && typeof raw === 'object') {
+        out.push({ raw, key: file, source: '~/.dsh/.codearts-auth.json' });
+      }
+    }
+    return out;
   }
 
   discoverDesktopCandidates() {
     const out = [];
-    const pushCandidate = (raw, key, source) => {
-      if (!raw || typeof raw !== 'object') return;
+    for (const item of this.readDesktopRawCandidates()) {
       try {
-        const norm = normalizeCredential(raw, { source: 'desktop' });
+        const norm = normalizeCredential(item.raw, { source: 'desktop' });
         const id = norm.id || identityOf(norm);
         const alreadyAdded = this.accounts.some(a => (a.id || identityOf(a)) === id && a.accessKeyId === norm.accessKeyId);
         out.push({
-          key,
-          source,
+          key: item.key,
+          source: item.source,
           label: displayNameOf(norm),
           accessKeyTail: tokenTail(norm.accessKeyId),
           expiresAt: norm.expiresAt || undefined,
           expired: Boolean(norm.expiresAt && norm.expiresAt <= Date.now()),
-          canRefresh: Boolean(norm.refreshToken && norm.oauthContext?.pkcePair?.codeVerifier),
-          hasDpop: Boolean(norm.oauthContext?.dpopKeyPair),
+          canRefresh: this.canRefresh(norm),
+          hasDpop: hasDpopPrivateKey(norm),
           alreadyAdded,
         });
-      } catch {
-        // Ignore non-session secret entries.
-      }
-    };
-
-    for (const item of desktopEncCandidatePaths()) {
-      try {
-        const raw = decryptCodeArtsSecretFile(item.file, item.userDataDir);
-        pushCandidate(raw, item.file, 'CodeArts 桌面端 (secretStorage)');
-      } catch {
-        // Ignore unreadable or non-auth encrypted entries.
-      }
+      } catch {}
     }
-
-    for (const file of desktopJsonCandidatePaths()) {
-      if (!existsSync(file)) continue;
-      const raw = readJson(file, null);
-      pushCandidate(raw, file, '~/.dsh/.codearts-auth.json');
-    }
-
     out.sort((a, b) => Number(a.expired) - Number(b.expired));
     return out;
+  }
+
+  /** 若本机桌面端或 .codearts-auth.json 出现了比当前更新的有效凭据，则热同步接管。 */
+  trySyncDesktopForAccount(accountId, minExpiresAt = 0) {
+    const now = Date.now();
+    if (now - this.lastDesktopSyncAttempt < DESKTOP_SYNC_TTL_MS) return null;
+    this.lastDesktopSyncAttempt = now;
+    const currentAcc = this.findAccount(accountId);
+    const floor = Math.max(now + 60_000, minExpiresAt || currentAcc?.expiresAt || 0);
+    for (const item of this.readDesktopRawCandidates()) {
+      try {
+        const norm = normalizeCredential(item.raw, { source: currentAcc?.source || 'desktop' });
+        const normId = norm.id || identityOf(norm);
+        const sameId = normId === accountId;
+        const sameUser = Boolean(currentAcc?.userId && norm.userId && currentAcc.userId === norm.userId);
+        if (!sameId && !sameUser) continue;
+        if (!(norm.expiresAt > floor)) continue;
+        const idx = this.accounts.findIndex(a => (a.id || identityOf(a)) === accountId);
+        if (idx >= 0) {
+          norm.createdAt = this.accounts[idx].createdAt || norm.createdAt;
+          norm.id = accountId;
+          norm.lastRefreshAt = now;
+          norm.lastRefreshError = null;
+          this.accounts[idx] = norm;
+          if (this.activeId === accountId) this.current = norm;
+          this.usedStreak.delete(accountId);
+          this.cooldownUntil.delete(accountId);
+          this.persistAll();
+          return norm;
+        }
+      } catch {}
+    }
+    return null;
   }
 
   importDesktopAuth(candidateKey) {
@@ -662,104 +799,253 @@ export class CodeArtsCredentialStore {
   }
 
   canRefresh(credential = this.get()) {
-    return Boolean(credential?.refreshToken && credential?.oauthContext?.pkcePair?.codeVerifier);
+    return credentialCanRefresh(credential);
   }
 
-  needsRefresh(leadMs = 15 * 60 * 1000, at = Date.now(), credential = this.get()) {
+  needsRefresh(leadMs = REFRESH_SKEW_MS, at = Date.now(), credential = this.get()) {
     if (!credential?.securityToken) return false;
     if (!credential.expiresAt) return false;
     if (!Number.isFinite(credential.expiresAt)) return true;
     return credential.expiresAt <= at + leadMs;
   }
 
-  async ensure() {
-    let credential = this.get();
+  async ensure(accountId) {
+    const targetId = accountId || this.getActiveId();
+    let credential = targetId ? this.findAccount(targetId) : this.get();
     if (!credential?.accessKeyId || !credential?.secretAccessKey) {
       throw new Error('CodeArts 账号缺少可用的临时凭据，请重新登录');
     }
-    if (credential.needsRelogin) throw new Error(credential.needsReloginReason || 'CodeArts 凭据需要重新登录');
-    if (this.needsRefresh(15 * 60 * 1000, Date.now(), credential)) {
-      await this.refresh();
-      credential = this.get();
+    const id = credential.id || identityOf(credential);
+    if (credential.needsRelogin) {
+      const synced = this.trySyncDesktopForAccount(id, credential.expiresAt || 0);
+      if (synced) return synced;
+      throw new Error(credential.needsReloginReason || 'CodeArts 凭据需要重新登录');
+    }
+
+    const now = Date.now();
+    if (this.needsRefresh(REFRESH_SKEW_MS, now, credential)) {
+      const cooldown = this.cooldownUntil.get(id) ?? 0;
+      const stillUsable = Boolean(credential.expiresAt && credential.expiresAt > now + 30_000);
+      if (cooldown > now && stillUsable) {
+        return credential;
+      }
+      if (!this.canRefresh(credential)) {
+        const synced = this.trySyncDesktopForAccount(id, credential.expiresAt || 0);
+        if (synced) return synced;
+        if (stillUsable) return credential;
+        await this.refresh(id);
+        return this.findAccount(id) || this.get();
+      }
+      try {
+        await this.refresh(id);
+        credential = this.findAccount(id) || this.get();
+      } catch (err) {
+        const refreshedCred = this.findAccount(id);
+        if (refreshedCred && !refreshedCred.needsRelogin && refreshedCred.expiresAt > Date.now() + 30_000) {
+          this.onRefreshWarning?.(id, err);
+          return refreshedCred;
+        }
+        const synced = this.trySyncDesktopForAccount(id, credential.expiresAt || 0);
+        if (synced) return synced;
+        throw err;
+      }
     }
     return credential;
   }
 
-  async refresh() {
-    const credential = this.get();
-    if (!credential) throw new Error('CodeArts 账号缺少可用的临时凭据，请重新登录');
-    const relogin = (reason) => {
-      credential.needsRelogin = true;
-      credential.needsReloginReason = reason
-        || 'CodeArts 凭据缺少 refresh token 或 OAuth 上下文（PKCE/DPoP），无法续期，请重新登录';
-      this.persistAll();
-      throw new Error(credential.needsReloginReason);
-    };
-    if (!this.canRefresh(credential)) relogin();
+  async forceRefresh(accountId, seenToken) {
+    return this.refresh(accountId, { force: true, seenToken });
+  }
 
-    const hostRefresh = globalThis.__codeartsHostCredentialRefresh;
-    const directReady = Boolean(
-      credential.refreshToken
-      && credential.oauthContext?.pkcePair?.codeVerifier
-      && credential.oauthContext?.dpopKeyPair?.privateKey,
-    );
+  async refresh(accountId, options = {}) {
+    const targetId = accountId || this.getActiveId();
+    if (!targetId) throw new Error('CodeArts 账号缺少可用的临时凭据，请重新登录');
 
-    let next;
-    if (typeof hostRefresh === 'function') {
-      // 宿主槽式换证：优先，便于与网关侧 CAS 对齐。
-      try {
-        next = await hostRefresh({});
-      } catch {
-        if (!directReady) relogin();
-      }
-    }
-    if (next === undefined && directReady) {
-      // 直连 STS：与 CodeArts 桌面端同款 refresh_token + PKCE + DPoP，不依赖宿主能力。
-      next = await refreshWithDpop({
-        clientId: credential.clientId || credential.oauthContext?.clientId,
-        refreshToken: credential.refreshToken,
-        codeVerifier: credential.oauthContext.pkcePair.codeVerifier,
-        dpopKeyPair: credential.oauthContext.dpopKeyPair,
-        userId: credential.userId,
-        userName: credential.userName,
-        domainId: credential.domainId,
-      });
-    }
-    if (next === undefined) relogin();
+    const existingInflight = this.inflightRefresh.get(targetId);
+    if (existingInflight) return existingInflight;
 
-    const before = JSON.stringify(credential);
-    if (typeof next === 'string') {
-      if (!next) throw new Error('CodeArts 换证没有返回新的 access key');
-      credential.securityToken = next;
-      if (!credential.expiresAt || credential.expiresAt < Date.now()) {
-        credential.expiresAt = Date.now() + 2 * 60 * 60 * 1000;
+    const task = withRefreshLock(stateDir(), targetId, async () => {
+      // 拿锁后先重读磁盘，可能另一进程或请求刚刚换证完成。
+      this.reloadFromDisk();
+      let credential = this.findAccount(targetId);
+      if (!credential) throw new Error('CodeArts 账号缺少可用的临时凭据，请重新登录');
+
+      if (options.seenToken && credential.securityToken && credential.securityToken !== options.seenToken
+        && credential.expiresAt > Date.now() + 5 * 60 * 1000 && !credential.needsRelogin) {
+        return redactCredential(credential);
       }
-    } else if (next && typeof next === 'object') {
-      for (const key of ['accessKeyId', 'secretAccessKey', 'securityToken', 'expiresAt', 'domainId', 'userId', 'userName', 'refreshToken']) {
-        if (next[key] !== undefined && next[key] !== '') credential[key] = next[key];
+      if (!options.force && !this.needsRefresh(REFRESH_SKEW_MS, Date.now(), credential) && !credential.needsRelogin) {
+        return redactCredential(credential);
       }
-      if ('accessKeyId' in next && next.accessKeyId) {
-        // 直连 STS 会轮换 AK/SK 与 refresh_token，必须整组替换（一次性 refresh token）。
+
+      const relogin = (reason) => {
+        credential.needsRelogin = true;
+        credential.needsReloginReason = reason
+          || 'CodeArts 凭据缺少 refresh_token 或 DPoP 私钥，无法续期，请重新登录';
+        credential.lastRefreshError = credential.needsReloginReason;
+        this.persistAll();
+        throw new Error(credential.needsReloginReason);
+      };
+
+      if (!this.canRefresh(credential)) {
+        const synced = this.trySyncDesktopForAccount(targetId, credential.expiresAt || 0);
+        if (synced) return redactCredential(synced);
+        relogin();
+      }
+
+      const hostRefresh = globalThis.__codeartsHostCredentialRefresh;
+      const directReady = Boolean(credential.refreshToken && hasDpopPrivateKey(credential));
+      const dpopPair = credential.oauthContext?.dpopKeyPair ?? credential.dpopPrivateKey;
+
+      let next;
+      if (!options.skipHost && typeof hostRefresh === 'function') {
+        try {
+          next = await hostRefresh({ accountId: targetId });
+        } catch {
+          if (!directReady) relogin();
+        }
+      }
+      if (next === undefined && directReady) {
+        try {
+          next = await this.refreshFn({
+            clientId: credential.clientId || credential.oauthContext?.clientId,
+            refreshToken: credential.refreshToken,
+            codeVerifier: credential.oauthContext?.pkcePair?.codeVerifier || undefined,
+            dpopKeyPair: dpopPair,
+            userId: credential.userId,
+            userName: credential.userName,
+            domainId: credential.domainId,
+          });
+        } catch (err) {
+          if (err?.tokenUsed) {
+            // 一次性 refresh_token 已被使用（STS5.1806）：先重读磁盘/桌面端看是否外部已完成轮换。
+            this.reloadFromDisk();
+            const reloaded = this.findAccount(targetId);
+            if (reloaded && reloaded.refreshToken !== credential.refreshToken && reloaded.expiresAt > Date.now() + 60_000) {
+              this.usedStreak.delete(targetId);
+              this.cooldownUntil.delete(targetId);
+              return redactCredential(reloaded);
+            }
+            const synced = this.trySyncDesktopForAccount(targetId, credential.expiresAt || 0);
+            if (synced) return redactCredential(synced);
+
+            const streak = (this.usedStreak.get(targetId) ?? 0) + 1;
+            this.usedStreak.set(targetId, streak);
+            this.cooldownUntil.set(targetId, Date.now() + REFRESH_TRANSIENT_COOLDOWN_MS);
+            if (streak >= REFRESH_USED_MAX_STREAK) {
+              relogin('refresh_token 已被多次消费（STS5.1806，可能与桌面端或其它实例并发冲突），请重新登录或重新同步桌面端');
+            }
+            credential.lastRefreshError = 'refresh_token 已被消费（第 ' + streak + '/' + REFRESH_USED_MAX_STREAK + ' 次 STS5.1806），已进入 60 秒冷却';
+            this.persistAll();
+            throw new Error(credential.lastRefreshError);
+          }
+
+          if (err?.permanent) {
+            const synced = this.trySyncDesktopForAccount(targetId, credential.expiresAt || 0);
+            if (synced) return redactCredential(synced);
+            relogin(safeErrorMessage(err));
+          }
+
+          // 网络超时 / 5xx / 429：瞬时故障设冷却，绝不误标 needsRelogin。
+          this.cooldownUntil.set(targetId, Date.now() + REFRESH_TRANSIENT_COOLDOWN_MS);
+          credential.lastRefreshError = safeErrorMessage(err);
+          this.persistAll();
+          throw err;
+        }
+      }
+      if (next === undefined) relogin();
+
+      if (typeof next === 'string') {
+        if (!next) throw new Error('CodeArts 换证没有返回新的 access key');
+        credential.securityToken = next;
         if (!credential.expiresAt || credential.expiresAt < Date.now()) {
           credential.expiresAt = Date.now() + 2 * 60 * 60 * 1000;
         }
+      } else if (next && typeof next === 'object') {
+        for (const key of ['accessKeyId', 'secretAccessKey', 'securityToken', 'expiresAt', 'domainId', 'userId', 'userName', 'refreshToken']) {
+          if (next[key] !== undefined && next[key] !== '') credential[key] = next[key];
+        }
+        if ('accessKeyId' in next && next.accessKeyId) {
+          if (!credential.expiresAt || credential.expiresAt < Date.now()) {
+            credential.expiresAt = Date.now() + 2 * 60 * 60 * 1000;
+          }
+        }
+      } else {
+        throw new Error('CodeArts 换证没有返回新的 access key');
       }
-    } else {
-      throw new Error('CodeArts 换证没有返回新的 access key');
-    }
 
-    credential.updatedAt = Date.now();
-    credential.needsRelogin = false;
-    credential.needsReloginReason = null;
-    if (JSON.stringify(credential) === before) {
-      // 宿主确认凭据未变，仅刷新时间戳。
+      const now = Date.now();
+      credential.updatedAt = now;
+      credential.lastRefreshAt = now;
+      credential.lastRefreshError = null;
+      credential.needsRelogin = false;
+      credential.needsReloginReason = null;
+      this.usedStreak.delete(targetId);
+      this.cooldownUntil.delete(targetId);
+
+      const id = credential.id || identityOf(credential);
+      const idx = this.accounts.findIndex(a => (a.id || identityOf(a)) === id);
+      if (idx >= 0) this.accounts[idx] = credential;
+      if (this.activeId === id || !this.current) this.current = credential;
+      this.persistAll();
+
+      if (typeof this.onAfterRefresh === 'function') {
+        try { await this.onAfterRefresh(credential); } catch {}
+      }
+
+      return redactCredential(credential);
+    }).finally(() => {
+      this.inflightRefresh.delete(targetId);
+    });
+
+    this.inflightRefresh.set(targetId, task);
+    return task;
+  }
+
+  /**
+   * 后台巡检全部账号：
+   * - 若守护进程正在外部续期（skipStsRefresh=true），只重读磁盘并同步桌面端；
+   * - 否则刷新所有可续期且即将过期/刚过期账号，并尝试复验未彻底失效的账号。
+   */
+  async reviveAndMaintainAll(options = {}) {
+    this.reloadFromDisk({ healLegacyStale: true });
+    const results = [];
+    for (const acc of [...this.accounts]) {
+      const id = acc.id || identityOf(acc);
+      if (!acc.accessKeyId || acc.loginType === 'web-cookie') continue;
+      if (options.skipStsRefresh) {
+        if (acc.needsRelogin || this.needsRefresh(REFRESH_SKEW_MS, Date.now(), acc)) {
+          const synced = this.trySyncDesktopForAccount(id, acc.expiresAt || 0);
+          if (synced) results.push({ id, ok: true, action: 'desktop-sync' });
+        }
+        continue;
+      }
+      if (!this.canRefresh(acc)) {
+        if (acc.needsRelogin || this.needsRefresh(REFRESH_SKEW_MS, Date.now(), acc)) {
+          const synced = this.trySyncDesktopForAccount(id, acc.expiresAt || 0);
+          if (synced) results.push({ id, ok: true, action: 'desktop-sync' });
+        }
+        continue;
+      }
+      const hardDead = acc.needsRelogin && /invalid_grant|STS5\.1804|多次消费/i.test(String(acc.needsReloginReason || ''));
+      if (hardDead) {
+        const synced = this.trySyncDesktopForAccount(id, acc.expiresAt || 0);
+        if (synced) results.push({ id, ok: true, action: 'desktop-sync' });
+        continue;
+      }
+      const cooldown = this.cooldownUntil.get(id) ?? 0;
+      if (cooldown > Date.now()) continue;
+
+      if (acc.needsRelogin || this.needsRefresh(REFRESH_SKEW_MS, Date.now(), acc)) {
+        try {
+          await this.refresh(id, { force: Boolean(acc.needsRelogin) });
+          results.push({ id, ok: true, action: 'refreshed' });
+        } catch (err) {
+          results.push({ id, ok: false, error: safeErrorMessage(err) });
+        }
+      }
     }
-    const id = credential.id || identityOf(credential);
-    const idx = this.accounts.findIndex(a => (a.id || identityOf(a)) === id);
-    if (idx >= 0) this.accounts[idx] = credential;
-    this.current = credential;
-    this.persistAll();
-    return redactCredential(credential);
+    return results;
   }
 
   view() {

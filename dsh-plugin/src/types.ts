@@ -3,7 +3,7 @@ export type CodeArtsTabKey = 'account' | 'models' | 'capabilities' | 'diag';
 export interface CodeArtsPublicAccount {
   id: string;
   label: string;
-  source: 'desktop' | 'manual' | 'host';
+  source: 'desktop' | 'manual' | 'host' | 'oauth-web' | 'cookie';
   accessKeyTail: string;
   domainId?: string;
   userId?: string;
@@ -11,11 +11,17 @@ export interface CodeArtsPublicAccount {
   expiresAt?: number;
   expired?: boolean;
   canRefresh: boolean;
+  hasDpop?: boolean;
+  hasPkce?: boolean;
   loginType?: string;
   hasWebCookies?: boolean;
   cookieCount?: number;
   needsRelogin: boolean;
   needsReloginReason?: string | null;
+  lastRefreshAt?: number | null;
+  lastRefreshError?: string | null;
+  refreshCooldownUntil?: number | null;
+  usedStreak?: number;
   updatedAt?: number;
   current: boolean;
   credits?: CodeArtsUsageSnapshot;
@@ -41,6 +47,7 @@ export interface CodeArtsCreditRow {
   expireAt: number | null;
   total: number;
   used: number;
+  percent?: number;
   unit: string;
 }
 
@@ -48,13 +55,65 @@ export interface CodeArtsUsageSnapshot {
   available: number;
   availableView: string;
   planName: string;
+  planStatus?: 'active' | 'expired' | 'frozen' | 'unknown';
+  isCreditPackage?: boolean;
+  isTokenPackage?: boolean;
+  totalCredit?: number;
+  usedCredit?: number;
+  usagePercent?: number;
+  resetDate?: string;
+  packageUrl?: string;
+  fetchedAt?: number;
   source: string;
   credits: CodeArtsCreditRow[];
   sources: Array<{ name: string; label: string; remain: number; total?: number; used?: number; expireAt?: number | null; unit?: string }>;
   wallets: Array<{ name: string; label: string; remain: number; total?: number; used?: number; expireAt?: number | null; unit?: string }>;
-  subscription?: { planName?: string };
+  tokenQuota?: {
+    usedTokens: number;
+    totalTokens: number;
+    remainTokens: number;
+  };
+  subscription?: { planName?: string; planCode?: string; resetDate?: string; status?: string };
   expiring7dAmount?: number;
   nearestExpireAt?: number | null;
+}
+
+export interface CodeArtsCreditsSummary {
+  totalAvailable: number;
+  totalQuota: number;
+  totalUsed: number;
+  totalExpiring7d: number;
+  nearestExpireAt: number | null;
+  accountCount: number;
+  loadedCount: number;
+}
+
+export interface CodeArtsUsageLedgerBucket {
+  requests: number;
+  ok: number;
+  errors: number;
+  promptTokens: number;
+  completionTokens: number;
+  cachedTokens: number;
+  reasoningTokens: number;
+  totalTokens: number;
+  cacheHitRate: number;
+}
+
+export interface CodeArtsUsageLedgerSummary {
+  today: CodeArtsUsageLedgerBucket;
+  total30d: CodeArtsUsageLedgerBucket;
+  byAccount: Record<string, { requests: number; totalTokens: number; cachedTokens: number; reasoningTokens: number; lastUsedAtMs: number }>;
+  byModel: Array<{ model: string; requests: number; totalTokens: number; avgTtftMs?: number }>;
+}
+
+export interface CodeArtsKeeperStatus {
+  enabled: boolean;
+  alive: boolean;
+  pid?: number;
+  lastBeatAt?: number;
+  logPath?: string;
+  error?: string;
 }
 
 export interface CodeArtsPublicModel {
@@ -111,6 +170,8 @@ export interface CodeArtsCapabilities {
   iconStyle: 'color' | 'mono';
   stripHarnessIdentity: boolean;
   poolFailoverEnabled: boolean;
+  autoClaim: boolean;
+  keepAliveDaemon: boolean;
   baseUrl: string;
   apiBase: string;
   sessionOpenCapability: string;
@@ -136,6 +197,9 @@ export interface CodeArtsSnapshot {
   desktopCandidates: CodeArtsDesktopCandidate[];
   credits?: CodeArtsUsageSnapshot;
   creditsError?: string;
+  creditsSummary?: CodeArtsCreditsSummary;
+  usageLedger?: CodeArtsUsageLedgerSummary;
+  keeper?: CodeArtsKeeperStatus;
   models: CodeArtsPublicModel[];
   visibleModelIds: string[];
   visibleModelsExplicit: boolean;

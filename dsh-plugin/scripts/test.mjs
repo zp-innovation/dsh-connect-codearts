@@ -284,7 +284,7 @@ assert.match(card, /function writeCachedSnapshot/);
 assert.match(card, /apiFetch<CodeArtsSnapshot>\('\/snapshot'\)/);
 assert.match(card, /snapshot\?detail=1/);
 assert.ok(card.indexOf("'/snapshot'") < card.indexOf('snapshot?detail=1'), 'fast snapshot must be requested before detail snapshot');
-assert.match(upstreamSrc, /welfareCampaigns\(force = false\)/);
+assert.match(upstreamSrc, /welfareCampaigns\(force = false(, options)?\s*=|welfareCampaigns\(force = false/);
 assert.match(upstreamSrc, /welfareCache/);
 const indexSrc = readFileSync(resolve(base, 'src/index.ts'), 'utf8');
 assert.match(indexSrc, /runDetailFetch/);
@@ -292,6 +292,9 @@ assert.match(indexSrc, /Promise\.allSettled\(/);
 assert.match(indexSrc, /snapshotMs: Date\.now\(\) - startedAtMs/);
 
 const clientEntry = readFileSync(resolve(base, 'src/client/index.tsx'), 'utf8');
+const capabilitiesPanelSrc = readFileSync(resolve(base, 'src/client/CapabilitiesPanel.tsx'), 'utf8');
+const accountPanelSrc = readFileSync(resolve(base, 'src/client/AccountPanel.tsx'), 'utf8');
+const diagPanelSrc = readFileSync(resolve(base, 'src/client/DiagPanel.tsx'), 'utf8');
 assert.match(clientEntry, /name:\s*'main'[\s\S]*?key:\s*PANEL_ID/);
 assert.match(clientEntry, /name:\s*'sidebar\.panellist'/);
 

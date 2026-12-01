@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import type { CodeArtsSnapshot } from '../types.js';
 
 function formatExpire(ms?: number | null): string {
@@ -54,6 +54,88 @@ export function AccountPanel(props: {
   const activeAccount = snapshot.accounts.find(a => a.current) ?? snapshot.accounts[0];
   const credits = snapshot.credits;
   const campaigns = snapshot.welfare?.campaigns ?? [];
+  const summary = snapshot.creditsSummary;
+  const keeper = snapshot.keeper;
+
+  useEffect(() => {
+    if (!keeper?.alive && keeper?.enabled && !keeper?.error) {
+      apiFetch<CodeArtsSnapshot>('/keeper/toggle', {
+        method: 'POST',
+        body: JSON.stringify({ enabled: true }),
+      }).then(snap => onUpdate(snap)).catch(() => {});
+    }
+  }, [keeper?.enabled, keeper?.alive]);
+
+  const claimAll = async () => {
+    await runAction('claimAll', async () => {
+      const res = await apiFetch<{ outcomes: Array<{ campaignId: string; outcome: string; message?: string }>; snapshot: CodeArtsSnapshot }>('/welfare/claim-all', {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      onUpdate(res.snapshot);
+      const ok = (res.outcomes || []).filter(o => o.outcome === 'Confirmed' || o.outcome === 'AlreadyClaimed').length;
+      return '批量领取完成：' + ok + '/' + (res.outcomes || []).length + ' 成功';
+    });
+  };
+
+  const summaryCard = summary && summary.accountCount > 0 ? (
+    <div className="dsm-codearts-pool-card">
+      <div className="dsm-codearts-pool-card-head">
+        <span className="dsm-codearts-pool-card-name">全部账号合计（{summary.loadedCount}/{summary.accountCount} 已加载）</span>
+        <span className="dsm-codearts-pool-card-val">{summary.totalAvailable.toLocaleString()}</span>
+      </div>
+      <div className="dsm-codearts-row" style={{ gap: 6 }}>
+        {summary.totalQuota > 0 ? (
+          <span className="dsm-codearts-badge dsm-codearts-badge-gray">
+            额度 {summary.totalUsed.toLocaleString()} / {summary.totalQuota.toLocaleString()}
+          </span>
+        ) : null}
+        {summary.totalExpiring7d > 0 ? (
+          <span className="dsm-codearts-badge dsm-codearts-badge-amber">
+            7 天内到期 {summary.totalExpiring7d.toLocaleString()}
+          </span>
+        ) : null}
+        {summary.nearestExpireAt ? (
+          <span className="dsm-codearts-badge dsm-codearts-badge-gray">
+            最近到期 {formatExpire(summary.nearestExpireAt)}
+          </span>
+        ) : null}
+      </div>
+    </div>
+  ) : null;
+
+  const keeperRow = keeper ? (
+    <div className="dsm-codearts-row">
+      <span className="dsm-codearts-sub">续期守护：</span>
+      {keeper.enabled ? (
+        keeper.alive ? (
+          <span className="dsm-codearts-badge dsm-codearts-badge-green">
+            运行中{keeper.pid ? ' (pid ' + keeper.pid + ')' : ''}{keeper.lastBeatAt ? ' · 心跳 ' + formatExpire(keeper.lastBeatAt) : ''}
+          </span>
+        ) : (
+          <span className="dsm-codearts-badge dsm-codearts-badge-amber">已启用，进程未在运行</span>
+        )
+      ) : (
+        <span className="dsm-codearts-badge dsm-codearts-badge-gray">未启用（仅宿主运行时巡检）</span>
+      )}
+      {keeper.error ? <span className="dsm-codearts-badge dsm-codearts-badge-red">{keeper.error}</span> : null}
+      <button
+        type="button"
+        className="dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm"
+        disabled={!!busy}
+        onClick={() => runAction('keeperToggle', async () => {
+          const res = await apiFetch<{ ok: boolean; snapshot: CodeArtsSnapshot }>('/keeper/toggle', {
+            method: 'POST',
+            body: JSON.stringify({ enabled: !(keeper.enabled === true) }),
+          });
+          onUpdate(res.snapshot);
+          return '守护进程已' + (keeper.enabled ? '停止' : '启动');
+        })}
+      >
+        {keeper.enabled ? '停止守护' : '启动守护'}
+      </button>
+    </div>
+  ) : null;
 
   return (
     <div className="dsm-codearts-panel-stack">
@@ -77,6 +159,9 @@ export function AccountPanel(props: {
           </button>
         </div>
 
+        {summaryCard}
+        {keeperRow}
+
         {credits ? (
           <>
             <div className="dsm-codearts-credits-hero">
@@ -97,7 +182,33 @@ export function AccountPanel(props: {
                   套餐 {credits.planName}
                 </span>
               ) : null}
+              {credits.planStatus && credits.planStatus !== 'active' && credits.planStatus !== 'unknown' ? (
+                <span className={'dsm-codearts-badge ' + (credits.planStatus === 'frozen' ? 'dsm-codearts-badge-amber' : 'dsm-codearts-badge-red')}>
+                  {credits.planStatus === 'frozen' ? '套餐已冻结' : '套餐已失效'}
+                </span>
+              ) : null}
             </div>
+
+            {Number.isFinite(credits.usagePercent) && credits.usagePercent != null ? (
+              <div className="dsm-codearts-pool-card">
+                <div className="dsm-codearts-pool-card-head">
+                  <span className="dsm-codearts-pool-card-name">套餐用量</span>
+                  <span className="dsm-codearts-pool-card-val">
+                    {(credits.usedCredit ?? 0).toLocaleString()} / {(credits.totalCredit ?? 0).toLocaleString()}（{Math.round(credits.usagePercent)}%）
+                  </span>
+                </div>
+                <div style={{ height: 6, borderRadius: 3, background: 'rgba(128,128,128,0.25)', overflow: 'hidden' }}>
+                  <div style={{
+                    height: '100%',
+                    width: Math.max(0, Math.min(100, credits.usagePercent)) + '%',
+                    background: credits.usagePercent >= 90 ? '#e5484d' : credits.usagePercent >= 70 ? '#f5a623' : '#30a46c',
+                  }} />
+                </div>
+                {credits.resetDate ? (
+                  <span className="dsm-codearts-pool-card-sub">重置日：{credits.resetDate}</span>
+                ) : null}
+              </div>
+            ) : null}
 
             {credits.credits.length > 0 ? (
               <div className="dsm-codearts-pool-cards">
@@ -109,6 +220,15 @@ export function AccountPanel(props: {
                         {row.remain.toLocaleString()} {row.total > row.remain ? '/ ' + row.total.toLocaleString() : row.unit}
                       </span>
                     </div>
+                    {row.total > 0 && Number.isFinite(row.percent) ? (
+                      <div style={{ height: 4, borderRadius: 2, background: 'rgba(128,128,128,0.25)', overflow: 'hidden', marginTop: 4 }}>
+                        <div style={{
+                          height: '100%',
+                          width: Math.max(0, Math.min(100, row.percent ?? 0)) + '%',
+                          background: (row.percent ?? 0) >= 90 ? '#e5484d' : (row.percent ?? 0) >= 70 ? '#f5a623' : '#30a46c',
+                        }} />
+                      </div>
+                    ) : null}
                     <span className="dsm-codearts-pool-card-sub">
                       到期时刻：{formatExpire(row.expireAt)}
                       {row.used > 0 ? ' · 已用 ' + row.used.toLocaleString() : ''}
@@ -220,6 +340,14 @@ export function AccountPanel(props: {
               })}
             >
               {busy === 'welfareClaim' ? '领取中…' : '领取今日福利'}
+            </button>
+            <button
+              type="button"
+              className="dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm"
+              disabled={!!busy}
+              onClick={() => { void claimAll(); }}
+            >
+              {busy === 'claimAll' ? '批量领取中…' : '一键领取全部'}
             </button>
           </div>
         </div>

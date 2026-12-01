@@ -883,6 +883,7 @@ var UPSTREAM_PLUGIN_VERSION = "26.9.101";
 var UPSTREAM_LANGUAGE = "en-us";
 var CHAT_PATH = "/api/v2/chat/completions";
 var STATISTICS_PATH = "/snap-manager/v1/statistics/plugin";
+var CURRENT_USER_PATH = "/snap-manager/v1/current/user";
 var WELFARE_DELIVERY_PATH = "/v1/ops/delivery?channel=IDE";
 var WELFARE_CLAIM_PATH = "/v1/ops/claim";
 var WELFARE_CONFIRM_PATH = "/v1/ops/confirm";
@@ -919,6 +920,14 @@ var MAX_TOOL_CALLS = 64;
 var CATALOG_TTL_MS = 5 * 60 * 1e3;
 var CREDIT_CACHE_TTL_MS = 10 * 60 * 1e3;
 var WELFARE_CACHE_TTL_MS = 5 * 60 * 1e3;
+var REFRESH_SKEW_MS = 30 * 60 * 1e3;
+var KEEP_ALIVE_INTERVAL_MS = 15 * 60 * 1e3;
+var KEEPER_INTERVAL_MS = 20 * 60 * 1e3;
+var REFRESH_TRANSIENT_COOLDOWN_MS = 60 * 1e3;
+var REFRESH_USED_MAX_STREAK = 3;
+var REFRESH_LOCK_STALE_MS = 90 * 1e3;
+var DESKTOP_SYNC_TTL_MS = 10 * 1e3;
+var USAGE_LEDGER_RETENTION_MS = 30 * 24 * 60 * 60 * 1e3;
 var WELFARE_DAY_OFFSET_MS = 8 * 60 * 60 * 1e3;
 var WELFARE_MIN_GAP_MS = 10 * 60 * 1e3;
 var WELFARE_MAX_ATTEMPTS = 6;
@@ -927,7 +936,7 @@ var STS_HOST = "https://sts.cn-north-4.myhuaweicloud.com";
 var PORTAL_HOST = "https://codearts.huaweicloud.com/portal";
 var OAUTH_CLIENT_ID = "codearts";
 var OAUTH_PLUGIN_NAME = "snap_AIIDE";
-var OAUTH_PLUGIN_VERSION = "5.1.0";
+var OAUTH_PLUGIN_VERSION = "5.2.0";
 var OAUTH_REDIRECT_PATH = "/oauth/callback";
 var OAUTH_TOKEN_PATH = "/v1/oauth2/tokens";
 var OAUTH_STATE_TTL_MS = 10 * 60 * 1e3;
@@ -1033,16 +1042,134 @@ function signRequest(method, url, headers, body, credential, includeHost = false
 }
 
 // src/store.ts
-import { createDecipheriv, createHash as createHash3, randomUUID } from "node:crypto";
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { createDecipheriv, createHash as createHash4, randomUUID } from "node:crypto";
+import { execFileSync as execFileSync2 } from "node:child_process";
+import { existsSync, mkdirSync as mkdirSync2, readdirSync, readFileSync as readFileSync2, renameSync, statSync as statSync2, writeFileSync as writeFileSync2 } from "node:fs";
+import { dirname as dirname2, join as join2 } from "node:path";
 import { homedir } from "node:os";
 
 // src/oauth.ts
-import { createHash as createHash2, generateKeyPairSync, randomBytes, sign as cryptoSign } from "node:crypto";
+import { createHash as createHash2, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, sign as cryptoSign } from "node:crypto";
+var P256_ORDER = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n;
+var P256_HALF = P256_ORDER >> 1n;
 function base64url(input) {
   return Buffer.from(input).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+function tryParseJson(value) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed.startsWith("{")) return null;
+  try {
+    const parsed = JSON.parse(trimmed);
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+function toPublicJwkFields(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const kty = String(raw.kty ?? "");
+  const crv = String(raw.crv ?? "");
+  const x = String(raw.x ?? "");
+  const y = String(raw.y ?? "");
+  if (kty !== "EC" || !x || !y) return null;
+  return { kty, crv: crv || "P-256", x, y };
+}
+function isUsablePrivateJwk(raw) {
+  return Boolean(raw && typeof raw === "object" && raw.kty === "EC" && typeof raw.d === "string" && raw.d.length > 0);
+}
+function resolveDpopMaterial(input) {
+  if (!input) return null;
+  let rawPriv = null;
+  let rawPub = null;
+  if (typeof input === "string") {
+    const asJson = tryParseJson(input);
+    if (asJson) {
+      if (asJson.privateKey || asJson.privateKeyJwk || asJson.dpopPrivateKey) {
+        return resolveDpopMaterial(asJson);
+      }
+      rawPriv = asJson;
+    } else {
+      rawPriv = input;
+    }
+  } else if (typeof input === "object") {
+    if (input.privateKey !== void 0 || input.privateKeyJwk !== void 0 || input.dpopPrivateKey !== void 0) {
+      rawPriv = input.privateKey ?? input.privateKeyJwk ?? input.dpopPrivateKey;
+      rawPub = input.publicKey ?? input.publicKeyJwk ?? null;
+    } else if (isUsablePrivateJwk(input)) {
+      rawPriv = input;
+    }
+  }
+  if (!rawPriv) return null;
+  if (typeof rawPriv === "string") {
+    const parsed = tryParseJson(rawPriv);
+    if (parsed) rawPriv = parsed;
+  }
+  if (typeof rawPub === "string") {
+    const parsed = tryParseJson(rawPub);
+    if (parsed) rawPub = parsed;
+  }
+  let privateKeyObj;
+  if (typeof rawPriv === "string") {
+    if (!rawPriv.includes("PRIVATE KEY")) return null;
+    privateKeyObj = createPrivateKey(rawPriv);
+  } else if (isUsablePrivateJwk(rawPriv)) {
+    privateKeyObj = createPrivateKey({ key: rawPriv, format: "jwk" });
+  } else {
+    return null;
+  }
+  let publicJwk = toPublicJwkFields(rawPub);
+  if (!publicJwk && isUsablePrivateJwk(rawPriv)) {
+    publicJwk = toPublicJwkFields(rawPriv);
+  }
+  if (!publicJwk) {
+    const exported = createPublicKey(privateKeyObj).export({ format: "jwk" });
+    publicJwk = toPublicJwkFields(exported);
+  }
+  if (!publicJwk) return null;
+  return { privateKey: privateKeyObj, publicJwk };
+}
+function hasDpopPrivateKey(credentialOrPair) {
+  if (!credentialOrPair) return false;
+  const candidate = credentialOrPair.oauthContext?.dpopKeyPair ?? credentialOrPair.dpopPrivateKey ?? credentialOrPair.dpop_key_pair ?? credentialOrPair;
+  try {
+    return resolveDpopMaterial(candidate) !== null;
+  } catch {
+    return false;
+  }
+}
+function normalizeDpopKeyPair(input) {
+  if (!input) return null;
+  if (typeof input === "string") {
+    const parsed = tryParseJson(input);
+    return parsed ? normalizeDpopKeyPair(parsed) : input;
+  }
+  if (typeof input !== "object") return null;
+  if (input.kty === "EC") {
+    const copy = { ...input };
+    return copy;
+  }
+  const privRaw = input.privateKey ?? input.privateKeyJwk ?? input.dpopPrivateKey;
+  const pubRaw = input.publicKey ?? input.publicKeyJwk;
+  const privParsed = typeof privRaw === "string" ? tryParseJson(privRaw) ?? privRaw : privRaw;
+  const pubParsed = typeof pubRaw === "string" ? tryParseJson(pubRaw) ?? pubRaw : pubRaw;
+  if (!privParsed && !pubParsed) return { ...input };
+  const out = {};
+  if (privParsed !== void 0) out.privateKey = privParsed;
+  if (pubParsed !== void 0) out.publicKey = pubParsed;
+  if (!out.publicKey && out.privateKey && typeof out.privateKey === "object") {
+    const pub = toPublicJwkFields(out.privateKey);
+    if (pub) out.publicKey = pub;
+  }
+  return out;
+}
+function normalizeLowS(sig) {
+  if (sig.length !== 64) return sig;
+  const sBuf = sig.subarray(32, 64);
+  const s = BigInt("0x" + sBuf.toString("hex"));
+  if (s <= P256_HALF) return sig;
+  const lowS = (P256_ORDER - s).toString(16).padStart(64, "0");
+  return Buffer.concat([sig.subarray(0, 32), Buffer.from(lowS, "hex")]);
 }
 function generatePkcePair() {
   const codeVerifier = base64url(randomBytes(32));
@@ -1057,7 +1184,11 @@ function generateDpopKeyPair() {
   };
 }
 function createDpopProof(dpopKeyPair, method, url) {
-  const header = { alg: "ES256", typ: "dpop+jwt", jwk: dpopKeyPair.publicKey };
+  const material = resolveDpopMaterial(dpopKeyPair);
+  if (!material) {
+    throw new Error("CodeArts DPoP \u79C1\u94A5\u683C\u5F0F\u65E0\u6548\uFF08\u9700\u8981 PEM \u6216 EC P-256 JWK\uFF09");
+  }
+  const header = { alg: "ES256", typ: "dpop+jwt", jwk: material.publicJwk };
   const payload = {
     htm: method.toUpperCase(),
     htu: url,
@@ -1065,11 +1196,11 @@ function createDpopProof(dpopKeyPair, method, url) {
     jti: randomBytes(16).toString("hex")
   };
   const signingInput = base64url(JSON.stringify(header)) + "." + base64url(JSON.stringify(payload));
-  const signature = cryptoSign("sha256", Buffer.from(signingInput), {
-    key: dpopKeyPair.privateKey,
+  const rawSig = cryptoSign("sha256", Buffer.from(signingInput), {
+    key: material.privateKey,
     dsaEncoding: "ieee-p1363"
   });
-  return signingInput + "." + base64url(signature);
+  return signingInput + "." + base64url(normalizeLowS(rawSig));
 }
 function buildAuthorizeUrl(options = {}) {
   const clientId = options.clientId || OAUTH_CLIENT_ID;
@@ -1113,26 +1244,50 @@ function tokenToCredential(json3, context = {}) {
     loginType: "oauth-web"
   };
 }
+function classifyStsError(status, text) {
+  let errorCode = "";
+  try {
+    const parsed = JSON.parse(text);
+    errorCode = String(parsed?.error_code ?? parsed?.error ?? "");
+  } catch {
+  }
+  const tokenUsed = errorCode === "STS5.1806" || /STS5\.1806/i.test(text) || /refresh[_ ]?token.*(?:already|used|consumed|rotated)/i.test(text);
+  const permanent = !tokenUsed && status >= 400 && status < 500 && status !== 408 && status !== 429;
+  const err = new Error("CodeArts \u4EE4\u724C\u63A5\u53E3\u8FD4\u56DE HTTP " + status + "\uFF1A" + text.slice(0, 300));
+  err.status = status;
+  err.errorCode = errorCode;
+  err.tokenUsed = tokenUsed;
+  err.permanent = permanent;
+  return err;
+}
 async function postToken(params) {
   const url = STS_HOST + OAUTH_TOKEN_PATH;
+  const fetchImpl = params.fetchImpl ?? fetch;
   let lastError;
   for (let attempt = 0; attempt < 3; attempt += 1) {
     try {
-      const response = await fetch(url, {
+      const response = await fetchImpl(url, {
         method: "POST",
         headers: {
+          Accept: "application/json",
           "Content-Type": "application/x-www-form-urlencoded",
-          DPoP: createDpopProof(params.dpopKeyPair, "POST", url)
+          DPoP: createDpopProof(params.dpopKeyPair, "POST", url),
+          "plugin-name": OAUTH_PLUGIN_NAME,
+          "plugin-version": OAUTH_PLUGIN_VERSION
         },
-        body: new URLSearchParams(params.body).toString()
+        body: new URLSearchParams(params.body).toString(),
+        signal: params.signal ?? AbortSignal.timeout(15e3)
       });
       const text = await response.text();
       if (!response.ok) {
-        const permanent = response.status === 400 || response.status === 401 || response.status === 403;
-        lastError = new Error("CodeArts \u4EE4\u724C\u63A5\u53E3\u8FD4\u56DE HTTP " + response.status + "\uFF1A" + text.slice(0, 300));
-        lastError.permanent = permanent;
-        if (permanent) throw lastError;
-        continue;
+        const err = classifyStsError(response.status, text);
+        lastError = err;
+        if (err.permanent || err.tokenUsed) throw err;
+        if (attempt < 2) {
+          await new Promise((resolve2) => setTimeout(resolve2, 250 * (attempt + 1)));
+          continue;
+        }
+        throw err;
       }
       try {
         return JSON.parse(text);
@@ -1141,7 +1296,7 @@ async function postToken(params) {
       }
     } catch (error) {
       lastError = error;
-      if (error?.permanent) throw error;
+      if (error?.permanent || error?.tokenUsed) throw error;
       if (attempt === 2) break;
       await new Promise((resolve2) => setTimeout(resolve2, 250 * (attempt + 1)));
     }
@@ -1151,6 +1306,8 @@ async function postToken(params) {
 async function exchangeAuthorizationCode(options) {
   const json3 = await postToken({
     dpopKeyPair: options.dpopKeyPair,
+    fetchImpl: options.fetchImpl,
+    signal: options.signal,
     body: {
       client_id: options.clientId || OAUTH_CLIENT_ID,
       code: options.code,
@@ -1165,14 +1322,19 @@ async function exchangeAuthorizationCode(options) {
   });
 }
 async function refreshWithDpop(options) {
+  const body = {
+    client_id: options.clientId || OAUTH_CLIENT_ID,
+    grant_type: "refresh_token",
+    refresh_token: options.refreshToken
+  };
+  if (options.codeVerifier) {
+    body.code_verifier = options.codeVerifier;
+  }
   const json3 = await postToken({
     dpopKeyPair: options.dpopKeyPair,
-    body: {
-      client_id: options.clientId || OAUTH_CLIENT_ID,
-      code_verifier: options.codeVerifier,
-      grant_type: "refresh_token",
-      refresh_token: options.refreshToken
-    }
+    fetchImpl: options.fetchImpl,
+    signal: options.signal,
+    body
   });
   return tokenToCredential(json3, {
     clientId: options.clientId || OAUTH_CLIENT_ID,
@@ -1242,35 +1404,129 @@ async function authorizeWithCookies(options) {
   throw new Error("CodeArts \u6388\u6743\u94FE\u8DF3\u8F6C\u6B21\u6570\u8FC7\u591A\uFF0CCookie \u53EF\u80FD\u5DF2\u5931\u6548");
 }
 
+// src/refresh-lock.ts
+import { createHash as createHash3 } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { closeSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+function pidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  if (pid === process.pid) return true;
+  if (process.platform === "win32") {
+    try {
+      const out = execFileSync("tasklist", ["/FI", "PID eq " + pid, "/NH", "/FO", "CSV"], {
+        encoding: "utf8",
+        windowsHide: true,
+        timeout: 3e3
+      });
+      return out.includes('"' + pid + '"') || new RegExp("\\b" + pid + "\\b").test(out);
+    } catch {
+      return true;
+    }
+  }
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === "EPERM";
+  }
+}
+function lockPathOf(baseDir, accountId) {
+  const hash = createHash3("sha256").update(String(accountId || "default")).digest("hex").slice(0, 12);
+  return join(baseDir, "refresh-" + hash + ".lock");
+}
+function readLockHolder(file) {
+  try {
+    const parsed = JSON.parse(readFileSync(file, "utf8"));
+    if (parsed && typeof parsed === "object") {
+      return { pid: Number(parsed.pid) || 0, at: Number(parsed.at) || 0 };
+    }
+  } catch {
+  }
+  try {
+    const st = statSync(file);
+    return { pid: 0, at: st.mtimeMs || 0 };
+  } catch {
+    return null;
+  }
+}
+function sleep(ms) {
+  return new Promise((resolve2) => setTimeout(resolve2, ms));
+}
+async function withRefreshLock(baseDir, accountId, fn, options = {}) {
+  const file = lockPathOf(baseDir, accountId);
+  const waitMs = options.waitMs ?? 15e3;
+  const staleMs = options.staleMs ?? REFRESH_LOCK_STALE_MS;
+  const deadline = Date.now() + waitMs;
+  mkdirSync(dirname(file), { recursive: true });
+  let acquired = false;
+  let waited = false;
+  while (Date.now() < deadline) {
+    try {
+      const fd = openSync(file, "wx", 384);
+      try {
+        writeFileSync(fd, JSON.stringify({ pid: process.pid, at: Date.now() }), "utf8");
+      } finally {
+        closeSync(fd);
+      }
+      acquired = true;
+      break;
+    } catch (err) {
+      if (err?.code !== "EEXIST") throw err;
+      const holder = readLockHolder(file);
+      const isStale = !holder || holder.at > 0 && Date.now() - holder.at > staleMs || holder.pid > 0 && !pidAlive(holder.pid);
+      if (isStale) {
+        try {
+          unlinkSync(file);
+        } catch {
+        }
+        continue;
+      }
+      waited = true;
+      await sleep(120 + Math.floor(Math.random() * 180));
+    }
+  }
+  try {
+    return await fn({ acquired, waited });
+  } finally {
+    if (acquired) {
+      try {
+        unlinkSync(file);
+      } catch {
+      }
+    }
+  }
+}
+
 // src/store.ts
 function safeErrorMessage(error) {
   const raw = error instanceof Error ? error.message : String(error ?? "unknown error");
   return raw.replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, "[redacted-jwt]").replace(/(\b(?:token|access_token|refresh_token|accessToken|refreshToken|secretAccessKey|secretKey|authorization)\s*[:=]\s*)["']?[^\s"',}]+["']?/gi, "$1[redacted]");
 }
 function dshRootDir() {
-  return process.env.DSH_STATE_DIR || process.env.XDG_STATE_HOME || join(homedir(), ".dsh");
+  return process.env.DSH_STATE_DIR || process.env.XDG_STATE_HOME || join2(homedir(), ".dsh");
 }
 function stateDir() {
-  return join(dshRootDir(), "dsh-connect-codearts");
+  return join2(dshRootDir(), "dsh-connect-codearts");
 }
 function credentialPath() {
-  return join(stateDir(), "credential.json");
+  return join2(stateDir(), "credential.json");
 }
 function accountsPath() {
-  return join(stateDir(), "accounts.json");
+  return join2(stateDir(), "accounts.json");
 }
 function ledgerPath() {
-  return join(stateDir(), "ledger.json");
+  return join2(stateDir(), "ledger.json");
 }
 function atomicWrite(file, value, mode = 384) {
-  mkdirSync(dirname(file), { recursive: true });
+  mkdirSync2(dirname2(file), { recursive: true });
   const tmp = file + ".tmp-" + process.pid + "-" + randomUUID();
-  writeFileSync(tmp, JSON.stringify(value, null, 2), { encoding: "utf8", mode });
+  writeFileSync2(tmp, JSON.stringify(value, null, 2), { encoding: "utf8", mode });
   renameSync(tmp, file);
 }
 function readJson(file, fallback) {
   try {
-    return JSON.parse(readFileSync(file, "utf8"));
+    return JSON.parse(readFileSync2(file, "utf8"));
   } catch {
     return fallback;
   }
@@ -1305,6 +1561,11 @@ function displayNameOf(credential) {
   const tail = tokenTail(credential.accessKeyId);
   return tail ? "AK \xB7\xB7\xB7" + tail : identityOf(credential);
 }
+function credentialCanRefresh(credential) {
+  if (!credential?.refreshToken) return false;
+  if (hasDpopPrivateKey(credential)) return true;
+  return typeof globalThis.__codeartsHostCredentialRefresh === "function";
+}
 function redactCredential(credential) {
   if (!credential) return { configured: false };
   const expiresAt = credential.expiresAt || null;
@@ -1318,12 +1579,15 @@ function redactCredential(credential) {
     expired: Boolean(expiresAt && expiresAt <= Date.now()),
     hasSecurityToken: Boolean(credential.securityToken),
     hasRefreshToken: Boolean(credential.refreshToken),
-    hasDpop: Boolean(credential.oauthContext?.dpopKeyPair || credential.dpopPrivateKey),
+    hasDpop: hasDpopPrivateKey(credential),
+    hasPkce: Boolean(credential.oauthContext?.pkcePair?.codeVerifier),
     hasWebCookies: Array.isArray(credential.webCookies) && credential.webCookies.length > 0,
     cookieCount: Array.isArray(credential.webCookies) ? credential.webCookies.length : 0,
-    canRefresh: Boolean(credential.refreshToken && credential.oauthContext?.pkcePair?.codeVerifier),
+    canRefresh: credentialCanRefresh(credential),
     needsRelogin: Boolean(credential.needsRelogin),
     needsReloginReason: credential.needsReloginReason ?? null,
+    lastRefreshAt: credential.lastRefreshAt ?? null,
+    lastRefreshError: credential.lastRefreshError ?? null,
     updatedAt: credential.updatedAt ?? null
   };
 }
@@ -1417,7 +1681,7 @@ function normalizeCookieSession(input, meta = {}) {
   const identity = cookieIdentityOf(cookies);
   const label = identity.maskedUser || identity.userName || identity.maskedPhone || "\u7F51\u9875\u4F1A\u8BDD";
   const seed = identity.sessionId || identity.userId || identity.domainId || JSON.stringify(cookies.map((c) => c.name));
-  const id = "codearts-web-" + createHash3("sha256").update(seed).digest("hex").slice(0, 12);
+  const id = "codearts-web-" + createHash4("sha256").update(seed).digest("hex").slice(0, 12);
   return {
     id,
     accessKeyId: "",
@@ -1501,8 +1765,24 @@ function normalizeCredential(input, meta = {}) {
       oauthContext: source.loginContext ?? source.oauthContext ?? source.oauth_context ?? null
     };
   }
+  const clientId = String(source.clientId ?? source.client_id ?? source.oauthContext?.clientId ?? "").trim();
   const rawOauth = source.oauthContext ?? source.oauth_context ?? null;
-  const oauthContext = rawOauth && typeof rawOauth === "object" ? rawOauth : source.dpopPrivateKey || source.dpop_key_pair ? { dpopKeyPair: source.dpopPrivateKey ?? source.dpop_key_pair } : null;
+  let oauthContext = rawOauth && typeof rawOauth === "object" ? { ...rawOauth } : null;
+  const topLevelDpop = source.dpopPrivateKey ?? source.dpop_key_pair ?? source.dpopKeyPair;
+  if (!oauthContext && topLevelDpop) {
+    oauthContext = { dpopKeyPair: normalizeDpopKeyPair(topLevelDpop) };
+  } else if (oauthContext) {
+    const dpopSrc = oauthContext.dpopKeyPair ?? oauthContext.dpopPrivateKey ?? topLevelDpop;
+    if (dpopSrc) {
+      oauthContext.dpopKeyPair = normalizeDpopKeyPair(dpopSrc);
+    }
+    if (clientId && !oauthContext.clientId) {
+      oauthContext.clientId = clientId;
+    }
+  }
+  if (oauthContext && clientId && !oauthContext.clientId) {
+    oauthContext.clientId = clientId;
+  }
   const credential = {
     id: String(source.id || "").trim() || void 0,
     accessKeyId: String(findAlias(source, ALIASES.accessKeyId) ?? "").trim(),
@@ -1514,7 +1794,7 @@ function normalizeCredential(input, meta = {}) {
     userId: String(findAlias(source, ALIASES.userId) ?? "").trim(),
     userName: String(findAlias(source, ALIASES.userName) ?? "").trim(),
     loginType: String(source.loginType ?? source.login_type ?? ""),
-    clientId: String(source.clientId ?? source.client_id ?? "").trim(),
+    clientId: clientId || (oauthContext?.clientId ? String(oauthContext.clientId) : ""),
     oauthContext,
     source: meta.source || source.source || "manual",
     needsRelogin: false,
@@ -1541,7 +1821,7 @@ function windowsDpapiUnprotectBase64(blobB64) {
     "$plain=[System.Security.Cryptography.ProtectedData]::Unprotect($blob,$null,[System.Security.Cryptography.DataProtectionScope]::CurrentUser);",
     "[Convert]::ToBase64String($plain)"
   ].join(" ");
-  const out = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", ps], {
+  const out = execFileSync2("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", ps], {
     encoding: "utf8",
     windowsHide: true,
     timeout: 8e3
@@ -1549,7 +1829,7 @@ function windowsDpapiUnprotectBase64(blobB64) {
   return out ? Buffer.from(out, "base64") : null;
 }
 function getElectronMasterKey(userDataDir) {
-  const localStatePath = join(userDataDir, "Local State");
+  const localStatePath = join2(userDataDir, "Local State");
   if (!existsSync(localStatePath)) return null;
   const ls = readJson(localStatePath, null);
   const encKeyB64 = ls?.os_crypt?.encrypted_key;
@@ -1566,7 +1846,7 @@ function getElectronMasterKey(userDataDir) {
   return null;
 }
 function decryptCodeArtsSecretFile(encPath, userDataDir) {
-  const b64 = readFileSync(encPath, "utf8").trim();
+  const b64 = readFileSync2(encPath, "utf8").trim();
   if (!b64) return null;
   const buf = Buffer.from(b64, "base64");
   if (buf.length < 20) return null;
@@ -1588,21 +1868,21 @@ function decryptCodeArtsSecretFile(encPath, userDataDir) {
 function codeArtsDesktopUserDataDirs() {
   const dirs = [];
   if (process.platform === "win32") {
-    const appData = process.env.APPDATA || join(homedir(), "AppData", "Roaming");
-    dirs.push(join(appData, "codearts"));
+    const appData = process.env.APPDATA || join2(homedir(), "AppData", "Roaming");
+    dirs.push(join2(appData, "codearts"));
   } else if (process.platform === "darwin") {
-    dirs.push(join(homedir(), "Library", "Application Support", "codearts"));
+    dirs.push(join2(homedir(), "Library", "Application Support", "codearts"));
   } else {
-    dirs.push(join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "codearts"));
+    dirs.push(join2(process.env.XDG_CONFIG_HOME || join2(homedir(), ".config"), "codearts"));
   }
   return dirs.filter((d, i) => dirs.indexOf(d) === i);
 }
 function desktopEncCandidatePaths() {
   const knownKeys = ["authSession:cn-north-4", "authSession:default"];
-  const preferredHashes = knownKeys.map((k) => createHash3("sha256").update(k).digest("hex") + ".enc");
+  const preferredHashes = knownKeys.map((k) => createHash4("sha256").update(k).digest("hex") + ".enc");
   const results = [];
   for (const userDataDir of codeArtsDesktopUserDataDirs()) {
-    const secretDir = join(userDataDir, "secretStorage");
+    const secretDir = join2(userDataDir, "secretStorage");
     if (!existsSync(secretDir)) continue;
     let names = [];
     try {
@@ -1617,9 +1897,9 @@ function desktopEncCandidatePaths() {
       return a.localeCompare(b);
     });
     for (const file of names) {
-      const full = join(secretDir, file);
+      const full = join2(secretDir, file);
       try {
-        if (statSync(full).size > 65536) continue;
+        if (statSync2(full).size > 65536) continue;
       } catch {
         continue;
       }
@@ -1629,23 +1909,33 @@ function desktopEncCandidatePaths() {
   return results;
 }
 function desktopJsonCandidatePaths() {
-  const list = [join(dshRootDir(), ".codearts-auth.json")];
-  const homeAuth = join(homedir(), ".dsh", ".codearts-auth.json");
+  const list = [join2(dshRootDir(), ".codearts-auth.json")];
+  const homeAuth = join2(homedir(), ".dsh", ".codearts-auth.json");
   if (!list.includes(homeAuth)) list.push(homeAuth);
   return list;
 }
+function isLegacyDpopBugReason(reason) {
+  return /OPENSSL_internal|NO_START_LINE|PKCE|DPoP|PEM routines/i.test(String(reason || ""));
+}
 var CodeArtsCredentialStore = class {
-  constructor() {
+  constructor(options = {}) {
     this.accounts = [];
     this.activeId = "";
     this.current = null;
-    this.reloadFromDisk();
+    this.inflightRefresh = /* @__PURE__ */ new Map();
+    this.cooldownUntil = /* @__PURE__ */ new Map();
+    this.usedStreak = /* @__PURE__ */ new Map();
+    this.lastDesktopSyncAttempt = 0;
+    this.refreshFn = options.refreshFn ?? refreshWithDpop;
+    this.onAfterRefresh = options.onAfterRefresh;
+    this.onRefreshWarning = options.onRefreshWarning;
+    this.reloadFromDisk({ healLegacyStale: true });
   }
-  reloadFromDisk() {
+  reloadFromDisk(options = {}) {
     const legacy = readJson(credentialPath(), null);
     const vault = readJson(accountsPath(), null);
     if (vault && Array.isArray(vault.accounts)) {
-      this.accounts = vault.accounts.filter((item) => item && item.accessKeyId && item.secretAccessKey);
+      this.accounts = vault.accounts.filter((item) => item && (item.accessKeyId || item.loginType === "web-cookie"));
       this.activeId = typeof vault.activeId === "string" ? vault.activeId : "";
     } else if (legacy && legacy.accessKeyId && legacy.secretAccessKey) {
       const normalized = { ...legacy, id: legacy.id || identityOf(legacy), source: legacy.source || "manual" };
@@ -1656,8 +1946,21 @@ var CodeArtsCredentialStore = class {
       this.accounts = [];
       this.activeId = "";
     }
-    this.current = this.accounts.find((a) => a.id === this.activeId) || this.accounts[0] || legacy || null;
+    let healed = false;
+    for (const acc of this.accounts) {
+      if (acc.oauthContext?.dpopKeyPair) {
+        acc.oauthContext.dpopKeyPair = normalizeDpopKeyPair(acc.oauthContext.dpopKeyPair);
+      }
+      if (options.healLegacyStale && acc.needsRelogin && isLegacyDpopBugReason(acc.needsReloginReason) && this.canRefresh(acc)) {
+        acc.needsRelogin = false;
+        acc.needsReloginReason = null;
+        acc.lastRefreshError = null;
+        healed = true;
+      }
+    }
+    this.current = this.accounts.find((a) => (a.id || identityOf(a)) === this.activeId) || this.accounts[0] || legacy || null;
     if (this.current && !this.activeId) this.activeId = this.current.id || identityOf(this.current);
+    if (healed) this.persistAll();
   }
   persistAll() {
     if (this.current) {
@@ -1667,6 +1970,10 @@ var CodeArtsCredentialStore = class {
   }
   get() {
     return this.current;
+  }
+  findAccount(accountId) {
+    if (!accountId) return this.get();
+    return this.accounts.find((a) => (a.id || identityOf(a)) === accountId) || null;
   }
   getActiveId() {
     return this.activeId || (this.current ? identityOf(this.current) : "");
@@ -1686,11 +1993,18 @@ var CodeArtsCredentialStore = class {
         userName: acc.userName || "",
         expiresAt: expiresAt || void 0,
         expired: Boolean(expiresAt && expiresAt <= Date.now()),
-        canRefresh: Boolean(acc.refreshToken && acc.oauthContext?.pkcePair?.codeVerifier),
+        canRefresh: this.canRefresh(acc),
+        hasDpop: hasDpopPrivateKey(acc),
+        hasPkce: Boolean(acc.oauthContext?.pkcePair?.codeVerifier),
+        loginType: acc.loginType || void 0,
         hasWebCookies: Array.isArray(acc.webCookies) && acc.webCookies.length > 0,
         cookieCount: Array.isArray(acc.webCookies) ? acc.webCookies.length : 0,
         needsRelogin: Boolean(acc.needsRelogin),
         needsReloginReason: acc.needsReloginReason ?? null,
+        lastRefreshAt: acc.lastRefreshAt ?? null,
+        lastRefreshError: acc.lastRefreshError ?? null,
+        refreshCooldownUntil: this.cooldownUntil.get(id) ?? null,
+        usedStreak: this.usedStreak.get(id) ?? 0,
         updatedAt: acc.updatedAt || void 0,
         current: id === active
       };
@@ -1702,15 +2016,46 @@ var CodeArtsCredentialStore = class {
     credential.id = id;
     const idx = this.accounts.findIndex((a) => (a.id || identityOf(a)) === id);
     if (idx >= 0) {
-      credential.createdAt = this.accounts[idx].createdAt || credential.createdAt;
+      const prev = this.accounts[idx];
+      credential.createdAt = prev.createdAt || credential.createdAt;
+      if (credential.refreshToken && !hasDpopPrivateKey(credential) && hasDpopPrivateKey(prev)) {
+        credential.oauthContext = prev.oauthContext;
+        if (!credential.clientId && prev.clientId) credential.clientId = prev.clientId;
+      }
       this.accounts[idx] = credential;
     } else {
       this.accounts.push(credential);
     }
+    this.usedStreak.delete(id);
+    this.cooldownUntil.delete(id);
     this.activeId = id;
     this.current = credential;
     this.persistAll();
     return redactCredential(credential);
+  }
+  updateAccountIdentity(accountId, info = {}) {
+    const acc = this.findAccount(accountId);
+    if (!acc) return null;
+    const prevId = acc.id || identityOf(acc);
+    if (info.domainId && !acc.domainId) acc.domainId = String(info.domainId).trim();
+    if (info.userId && !acc.userId) acc.userId = String(info.userId).trim();
+    if (info.userName && (!acc.userName || acc.userName.startsWith("AK "))) acc.userName = String(info.userName).trim();
+    const nextId = identityOf(acc);
+    if (nextId !== prevId) {
+      const dupIdx = this.accounts.findIndex((a) => (a.id || identityOf(a)) === nextId && a !== acc);
+      if (dupIdx >= 0) {
+        const dup = this.accounts[dupIdx];
+        if (!acc.oauthContext && dup.oauthContext) acc.oauthContext = dup.oauthContext;
+        acc.createdAt = dup.createdAt || acc.createdAt;
+        this.accounts.splice(dupIdx, 1);
+      }
+      acc.id = nextId;
+      if (this.activeId === prevId) this.activeId = nextId;
+    }
+    acc.updatedAt = Date.now();
+    this.current = this.accounts.find((a) => (a.id || identityOf(a)) === this.activeId) || this.current;
+    this.persistAll();
+    return redactCredential(acc);
   }
   /**
    * 保存浏览器 Cookie 网页会话。与 AK/SK 账号分开存放，绝不冒充可签名账号。
@@ -1748,6 +2093,8 @@ var CodeArtsCredentialStore = class {
     const targetId = String(id || this.getActiveId() || "").trim();
     if (!targetId) return this.listAccounts();
     this.accounts = this.accounts.filter((a) => (a.id || identityOf(a)) !== targetId);
+    this.usedStreak.delete(targetId);
+    this.cooldownUntil.delete(targetId);
     if (this.activeId === targetId || !this.accounts.some((a) => (a.id || identityOf(a)) === this.activeId)) {
       this.current = this.accounts[0] || null;
       this.activeId = this.current ? this.current.id || identityOf(this.current) : "";
@@ -1763,48 +2110,89 @@ var CodeArtsCredentialStore = class {
     return this.listAccounts();
   }
   orderedAccounts(poolFailoverEnabled = false) {
-    if (!this.accounts.length) return this.current ? [this.current] : [];
-    const active = this.current || this.accounts[0];
+    const usable = this.accounts.filter((a) => a && a.accessKeyId && a.secretAccessKey && a.loginType !== "web-cookie");
+    if (!usable.length) return this.current?.accessKeyId ? [this.current] : [];
+    const active = (this.current && this.current.accessKeyId ? this.current : null) || usable[0];
     if (!poolFailoverEnabled) return active ? [active] : [];
     const activeId = active.id || identityOf(active);
-    return [active, ...this.accounts.filter((a) => (a.id || identityOf(a)) !== activeId)];
+    return [active, ...usable.filter((a) => (a.id || identityOf(a)) !== activeId)];
   }
-  discoverDesktopCandidates() {
+  readDesktopRawCandidates() {
     const out = [];
-    const pushCandidate = (raw, key, source) => {
-      if (!raw || typeof raw !== "object") return;
-      try {
-        const norm = normalizeCredential(raw, { source: "desktop" });
-        const id = norm.id || identityOf(norm);
-        const alreadyAdded = this.accounts.some((a) => (a.id || identityOf(a)) === id && a.accessKeyId === norm.accessKeyId);
-        out.push({
-          key,
-          source,
-          label: displayNameOf(norm),
-          accessKeyTail: tokenTail(norm.accessKeyId),
-          expiresAt: norm.expiresAt || void 0,
-          expired: Boolean(norm.expiresAt && norm.expiresAt <= Date.now()),
-          canRefresh: Boolean(norm.refreshToken && norm.oauthContext?.pkcePair?.codeVerifier),
-          hasDpop: Boolean(norm.oauthContext?.dpopKeyPair),
-          alreadyAdded
-        });
-      } catch {
-      }
-    };
     for (const item of desktopEncCandidatePaths()) {
       try {
         const raw = decryptCodeArtsSecretFile(item.file, item.userDataDir);
-        pushCandidate(raw, item.file, "CodeArts \u684C\u9762\u7AEF (secretStorage)");
+        if (raw && typeof raw === "object") {
+          out.push({ raw, key: item.file, source: "CodeArts \u684C\u9762\u7AEF (secretStorage)" });
+        }
       } catch {
       }
     }
     for (const file of desktopJsonCandidatePaths()) {
       if (!existsSync(file)) continue;
       const raw = readJson(file, null);
-      pushCandidate(raw, file, "~/.dsh/.codearts-auth.json");
+      if (raw && typeof raw === "object") {
+        out.push({ raw, key: file, source: "~/.dsh/.codearts-auth.json" });
+      }
+    }
+    return out;
+  }
+  discoverDesktopCandidates() {
+    const out = [];
+    for (const item of this.readDesktopRawCandidates()) {
+      try {
+        const norm = normalizeCredential(item.raw, { source: "desktop" });
+        const id = norm.id || identityOf(norm);
+        const alreadyAdded = this.accounts.some((a) => (a.id || identityOf(a)) === id && a.accessKeyId === norm.accessKeyId);
+        out.push({
+          key: item.key,
+          source: item.source,
+          label: displayNameOf(norm),
+          accessKeyTail: tokenTail(norm.accessKeyId),
+          expiresAt: norm.expiresAt || void 0,
+          expired: Boolean(norm.expiresAt && norm.expiresAt <= Date.now()),
+          canRefresh: this.canRefresh(norm),
+          hasDpop: hasDpopPrivateKey(norm),
+          alreadyAdded
+        });
+      } catch {
+      }
     }
     out.sort((a, b) => Number(a.expired) - Number(b.expired));
     return out;
+  }
+  /** 若本机桌面端或 .codearts-auth.json 出现了比当前更新的有效凭据，则热同步接管。 */
+  trySyncDesktopForAccount(accountId, minExpiresAt = 0) {
+    const now = Date.now();
+    if (now - this.lastDesktopSyncAttempt < DESKTOP_SYNC_TTL_MS) return null;
+    this.lastDesktopSyncAttempt = now;
+    const currentAcc = this.findAccount(accountId);
+    const floor = Math.max(now + 6e4, minExpiresAt || currentAcc?.expiresAt || 0);
+    for (const item of this.readDesktopRawCandidates()) {
+      try {
+        const norm = normalizeCredential(item.raw, { source: currentAcc?.source || "desktop" });
+        const normId = norm.id || identityOf(norm);
+        const sameId = normId === accountId;
+        const sameUser = Boolean(currentAcc?.userId && norm.userId && currentAcc.userId === norm.userId);
+        if (!sameId && !sameUser) continue;
+        if (!(norm.expiresAt > floor)) continue;
+        const idx = this.accounts.findIndex((a) => (a.id || identityOf(a)) === accountId);
+        if (idx >= 0) {
+          norm.createdAt = this.accounts[idx].createdAt || norm.createdAt;
+          norm.id = accountId;
+          norm.lastRefreshAt = now;
+          norm.lastRefreshError = null;
+          this.accounts[idx] = norm;
+          if (this.activeId === accountId) this.current = norm;
+          this.usedStreak.delete(accountId);
+          this.cooldownUntil.delete(accountId);
+          this.persistAll();
+          return norm;
+        }
+      } catch {
+      }
+    }
+    return null;
   }
   importDesktopAuth(candidateKey) {
     if (candidateKey) {
@@ -1812,7 +2200,7 @@ var CodeArtsCredentialStore = class {
         throw new Error("\u9009\u4E2D\u7684\u672C\u673A\u51ED\u636E\u6587\u4EF6\u4E0D\u5B58\u5728\uFF1A" + candidateKey);
       }
       if (candidateKey.endsWith(".enc")) {
-        const userDataDir = dirname(dirname(candidateKey));
+        const userDataDir = dirname2(dirname2(candidateKey));
         const raw2 = decryptCodeArtsSecretFile(candidateKey, userDataDir);
         if (!raw2) throw new Error("\u672A\u80FD\u89E3\u5BC6 CodeArts \u684C\u9762\u7AEF\u51ED\u636E\u6587\u4EF6");
         return this.set(raw2, { source: "desktop" });
@@ -1836,90 +2224,228 @@ var CodeArtsCredentialStore = class {
     throw new Error("\u672C\u673A\u672A\u68C0\u6D4B\u5230\u53EF\u7528\u7684 CodeArts \u5BA2\u6237\u7AEF\u51ED\u636E\uFF08\u5DF2\u626B\u63CF CodeArts \u684C\u9762\u7AEF secretStorage \u4E0E ~/.dsh/.codearts-auth.json\uFF09");
   }
   canRefresh(credential = this.get()) {
-    return Boolean(credential?.refreshToken && credential?.oauthContext?.pkcePair?.codeVerifier);
+    return credentialCanRefresh(credential);
   }
-  needsRefresh(leadMs = 15 * 60 * 1e3, at = Date.now(), credential = this.get()) {
+  needsRefresh(leadMs = REFRESH_SKEW_MS, at = Date.now(), credential = this.get()) {
     if (!credential?.securityToken) return false;
     if (!credential.expiresAt) return false;
     if (!Number.isFinite(credential.expiresAt)) return true;
     return credential.expiresAt <= at + leadMs;
   }
-  async ensure() {
-    let credential = this.get();
+  async ensure(accountId) {
+    const targetId = accountId || this.getActiveId();
+    let credential = targetId ? this.findAccount(targetId) : this.get();
     if (!credential?.accessKeyId || !credential?.secretAccessKey) {
       throw new Error("CodeArts \u8D26\u53F7\u7F3A\u5C11\u53EF\u7528\u7684\u4E34\u65F6\u51ED\u636E\uFF0C\u8BF7\u91CD\u65B0\u767B\u5F55");
     }
-    if (credential.needsRelogin) throw new Error(credential.needsReloginReason || "CodeArts \u51ED\u636E\u9700\u8981\u91CD\u65B0\u767B\u5F55");
-    if (this.needsRefresh(15 * 60 * 1e3, Date.now(), credential)) {
-      await this.refresh();
-      credential = this.get();
+    const id = credential.id || identityOf(credential);
+    if (credential.needsRelogin) {
+      const synced = this.trySyncDesktopForAccount(id, credential.expiresAt || 0);
+      if (synced) return synced;
+      throw new Error(credential.needsReloginReason || "CodeArts \u51ED\u636E\u9700\u8981\u91CD\u65B0\u767B\u5F55");
+    }
+    const now = Date.now();
+    if (this.needsRefresh(REFRESH_SKEW_MS, now, credential)) {
+      const cooldown = this.cooldownUntil.get(id) ?? 0;
+      const stillUsable = Boolean(credential.expiresAt && credential.expiresAt > now + 3e4);
+      if (cooldown > now && stillUsable) {
+        return credential;
+      }
+      if (!this.canRefresh(credential)) {
+        const synced = this.trySyncDesktopForAccount(id, credential.expiresAt || 0);
+        if (synced) return synced;
+        if (stillUsable) return credential;
+        await this.refresh(id);
+        return this.findAccount(id) || this.get();
+      }
+      try {
+        await this.refresh(id);
+        credential = this.findAccount(id) || this.get();
+      } catch (err) {
+        const refreshedCred = this.findAccount(id);
+        if (refreshedCred && !refreshedCred.needsRelogin && refreshedCred.expiresAt > Date.now() + 3e4) {
+          this.onRefreshWarning?.(id, err);
+          return refreshedCred;
+        }
+        const synced = this.trySyncDesktopForAccount(id, credential.expiresAt || 0);
+        if (synced) return synced;
+        throw err;
+      }
     }
     return credential;
   }
-  async refresh() {
-    const credential = this.get();
-    if (!credential) throw new Error("CodeArts \u8D26\u53F7\u7F3A\u5C11\u53EF\u7528\u7684\u4E34\u65F6\u51ED\u636E\uFF0C\u8BF7\u91CD\u65B0\u767B\u5F55");
-    const relogin = (reason) => {
-      credential.needsRelogin = true;
-      credential.needsReloginReason = reason || "CodeArts \u51ED\u636E\u7F3A\u5C11 refresh token \u6216 OAuth \u4E0A\u4E0B\u6587\uFF08PKCE/DPoP\uFF09\uFF0C\u65E0\u6CD5\u7EED\u671F\uFF0C\u8BF7\u91CD\u65B0\u767B\u5F55";
-      this.persistAll();
-      throw new Error(credential.needsReloginReason);
-    };
-    if (!this.canRefresh(credential)) relogin();
-    const hostRefresh = globalThis.__codeartsHostCredentialRefresh;
-    const directReady = Boolean(
-      credential.refreshToken && credential.oauthContext?.pkcePair?.codeVerifier && credential.oauthContext?.dpopKeyPair?.privateKey
-    );
-    let next;
-    if (typeof hostRefresh === "function") {
-      try {
-        next = await hostRefresh({});
-      } catch {
-        if (!directReady) relogin();
+  async forceRefresh(accountId, seenToken) {
+    return this.refresh(accountId, { force: true, seenToken });
+  }
+  async refresh(accountId, options = {}) {
+    const targetId = accountId || this.getActiveId();
+    if (!targetId) throw new Error("CodeArts \u8D26\u53F7\u7F3A\u5C11\u53EF\u7528\u7684\u4E34\u65F6\u51ED\u636E\uFF0C\u8BF7\u91CD\u65B0\u767B\u5F55");
+    const existingInflight = this.inflightRefresh.get(targetId);
+    if (existingInflight) return existingInflight;
+    const task = withRefreshLock(stateDir(), targetId, async () => {
+      this.reloadFromDisk();
+      let credential = this.findAccount(targetId);
+      if (!credential) throw new Error("CodeArts \u8D26\u53F7\u7F3A\u5C11\u53EF\u7528\u7684\u4E34\u65F6\u51ED\u636E\uFF0C\u8BF7\u91CD\u65B0\u767B\u5F55");
+      if (options.seenToken && credential.securityToken && credential.securityToken !== options.seenToken && credential.expiresAt > Date.now() + 5 * 60 * 1e3 && !credential.needsRelogin) {
+        return redactCredential(credential);
       }
-    }
-    if (next === void 0 && directReady) {
-      next = await refreshWithDpop({
-        clientId: credential.clientId || credential.oauthContext?.clientId,
-        refreshToken: credential.refreshToken,
-        codeVerifier: credential.oauthContext.pkcePair.codeVerifier,
-        dpopKeyPair: credential.oauthContext.dpopKeyPair,
-        userId: credential.userId,
-        userName: credential.userName,
-        domainId: credential.domainId
-      });
-    }
-    if (next === void 0) relogin();
-    const before = JSON.stringify(credential);
-    if (typeof next === "string") {
-      if (!next) throw new Error("CodeArts \u6362\u8BC1\u6CA1\u6709\u8FD4\u56DE\u65B0\u7684 access key");
-      credential.securityToken = next;
-      if (!credential.expiresAt || credential.expiresAt < Date.now()) {
-        credential.expiresAt = Date.now() + 2 * 60 * 60 * 1e3;
+      if (!options.force && !this.needsRefresh(REFRESH_SKEW_MS, Date.now(), credential) && !credential.needsRelogin) {
+        return redactCredential(credential);
       }
-    } else if (next && typeof next === "object") {
-      for (const key of ["accessKeyId", "secretAccessKey", "securityToken", "expiresAt", "domainId", "userId", "userName", "refreshToken"]) {
-        if (next[key] !== void 0 && next[key] !== "") credential[key] = next[key];
+      const relogin = (reason) => {
+        credential.needsRelogin = true;
+        credential.needsReloginReason = reason || "CodeArts \u51ED\u636E\u7F3A\u5C11 refresh_token \u6216 DPoP \u79C1\u94A5\uFF0C\u65E0\u6CD5\u7EED\u671F\uFF0C\u8BF7\u91CD\u65B0\u767B\u5F55";
+        credential.lastRefreshError = credential.needsReloginReason;
+        this.persistAll();
+        throw new Error(credential.needsReloginReason);
+      };
+      if (!this.canRefresh(credential)) {
+        const synced = this.trySyncDesktopForAccount(targetId, credential.expiresAt || 0);
+        if (synced) return redactCredential(synced);
+        relogin();
       }
-      if ("accessKeyId" in next && next.accessKeyId) {
+      const hostRefresh = globalThis.__codeartsHostCredentialRefresh;
+      const directReady = Boolean(credential.refreshToken && hasDpopPrivateKey(credential));
+      const dpopPair = credential.oauthContext?.dpopKeyPair ?? credential.dpopPrivateKey;
+      let next;
+      if (!options.skipHost && typeof hostRefresh === "function") {
+        try {
+          next = await hostRefresh({ accountId: targetId });
+        } catch {
+          if (!directReady) relogin();
+        }
+      }
+      if (next === void 0 && directReady) {
+        try {
+          next = await this.refreshFn({
+            clientId: credential.clientId || credential.oauthContext?.clientId,
+            refreshToken: credential.refreshToken,
+            codeVerifier: credential.oauthContext?.pkcePair?.codeVerifier || void 0,
+            dpopKeyPair: dpopPair,
+            userId: credential.userId,
+            userName: credential.userName,
+            domainId: credential.domainId
+          });
+        } catch (err) {
+          if (err?.tokenUsed) {
+            this.reloadFromDisk();
+            const reloaded = this.findAccount(targetId);
+            if (reloaded && reloaded.refreshToken !== credential.refreshToken && reloaded.expiresAt > Date.now() + 6e4) {
+              this.usedStreak.delete(targetId);
+              this.cooldownUntil.delete(targetId);
+              return redactCredential(reloaded);
+            }
+            const synced = this.trySyncDesktopForAccount(targetId, credential.expiresAt || 0);
+            if (synced) return redactCredential(synced);
+            const streak = (this.usedStreak.get(targetId) ?? 0) + 1;
+            this.usedStreak.set(targetId, streak);
+            this.cooldownUntil.set(targetId, Date.now() + REFRESH_TRANSIENT_COOLDOWN_MS);
+            if (streak >= REFRESH_USED_MAX_STREAK) {
+              relogin("refresh_token \u5DF2\u88AB\u591A\u6B21\u6D88\u8D39\uFF08STS5.1806\uFF0C\u53EF\u80FD\u4E0E\u684C\u9762\u7AEF\u6216\u5176\u5B83\u5B9E\u4F8B\u5E76\u53D1\u51B2\u7A81\uFF09\uFF0C\u8BF7\u91CD\u65B0\u767B\u5F55\u6216\u91CD\u65B0\u540C\u6B65\u684C\u9762\u7AEF");
+            }
+            credential.lastRefreshError = "refresh_token \u5DF2\u88AB\u6D88\u8D39\uFF08\u7B2C " + streak + "/" + REFRESH_USED_MAX_STREAK + " \u6B21 STS5.1806\uFF09\uFF0C\u5DF2\u8FDB\u5165 60 \u79D2\u51B7\u5374";
+            this.persistAll();
+            throw new Error(credential.lastRefreshError);
+          }
+          if (err?.permanent) {
+            const synced = this.trySyncDesktopForAccount(targetId, credential.expiresAt || 0);
+            if (synced) return redactCredential(synced);
+            relogin(safeErrorMessage(err));
+          }
+          this.cooldownUntil.set(targetId, Date.now() + REFRESH_TRANSIENT_COOLDOWN_MS);
+          credential.lastRefreshError = safeErrorMessage(err);
+          this.persistAll();
+          throw err;
+        }
+      }
+      if (next === void 0) relogin();
+      if (typeof next === "string") {
+        if (!next) throw new Error("CodeArts \u6362\u8BC1\u6CA1\u6709\u8FD4\u56DE\u65B0\u7684 access key");
+        credential.securityToken = next;
         if (!credential.expiresAt || credential.expiresAt < Date.now()) {
           credential.expiresAt = Date.now() + 2 * 60 * 60 * 1e3;
         }
+      } else if (next && typeof next === "object") {
+        for (const key of ["accessKeyId", "secretAccessKey", "securityToken", "expiresAt", "domainId", "userId", "userName", "refreshToken"]) {
+          if (next[key] !== void 0 && next[key] !== "") credential[key] = next[key];
+        }
+        if ("accessKeyId" in next && next.accessKeyId) {
+          if (!credential.expiresAt || credential.expiresAt < Date.now()) {
+            credential.expiresAt = Date.now() + 2 * 60 * 60 * 1e3;
+          }
+        }
+      } else {
+        throw new Error("CodeArts \u6362\u8BC1\u6CA1\u6709\u8FD4\u56DE\u65B0\u7684 access key");
       }
-    } else {
-      throw new Error("CodeArts \u6362\u8BC1\u6CA1\u6709\u8FD4\u56DE\u65B0\u7684 access key");
+      const now = Date.now();
+      credential.updatedAt = now;
+      credential.lastRefreshAt = now;
+      credential.lastRefreshError = null;
+      credential.needsRelogin = false;
+      credential.needsReloginReason = null;
+      this.usedStreak.delete(targetId);
+      this.cooldownUntil.delete(targetId);
+      const id = credential.id || identityOf(credential);
+      const idx = this.accounts.findIndex((a) => (a.id || identityOf(a)) === id);
+      if (idx >= 0) this.accounts[idx] = credential;
+      if (this.activeId === id || !this.current) this.current = credential;
+      this.persistAll();
+      if (typeof this.onAfterRefresh === "function") {
+        try {
+          await this.onAfterRefresh(credential);
+        } catch {
+        }
+      }
+      return redactCredential(credential);
+    }).finally(() => {
+      this.inflightRefresh.delete(targetId);
+    });
+    this.inflightRefresh.set(targetId, task);
+    return task;
+  }
+  /**
+   * 后台巡检全部账号：
+   * - 若守护进程正在外部续期（skipStsRefresh=true），只重读磁盘并同步桌面端；
+   * - 否则刷新所有可续期且即将过期/刚过期账号，并尝试复验未彻底失效的账号。
+   */
+  async reviveAndMaintainAll(options = {}) {
+    this.reloadFromDisk({ healLegacyStale: true });
+    const results = [];
+    for (const acc of [...this.accounts]) {
+      const id = acc.id || identityOf(acc);
+      if (!acc.accessKeyId || acc.loginType === "web-cookie") continue;
+      if (options.skipStsRefresh) {
+        if (acc.needsRelogin || this.needsRefresh(REFRESH_SKEW_MS, Date.now(), acc)) {
+          const synced = this.trySyncDesktopForAccount(id, acc.expiresAt || 0);
+          if (synced) results.push({ id, ok: true, action: "desktop-sync" });
+        }
+        continue;
+      }
+      if (!this.canRefresh(acc)) {
+        if (acc.needsRelogin || this.needsRefresh(REFRESH_SKEW_MS, Date.now(), acc)) {
+          const synced = this.trySyncDesktopForAccount(id, acc.expiresAt || 0);
+          if (synced) results.push({ id, ok: true, action: "desktop-sync" });
+        }
+        continue;
+      }
+      const hardDead = acc.needsRelogin && /invalid_grant|STS5\.1804|多次消费/i.test(String(acc.needsReloginReason || ""));
+      if (hardDead) {
+        const synced = this.trySyncDesktopForAccount(id, acc.expiresAt || 0);
+        if (synced) results.push({ id, ok: true, action: "desktop-sync" });
+        continue;
+      }
+      const cooldown = this.cooldownUntil.get(id) ?? 0;
+      if (cooldown > Date.now()) continue;
+      if (acc.needsRelogin || this.needsRefresh(REFRESH_SKEW_MS, Date.now(), acc)) {
+        try {
+          await this.refresh(id, { force: Boolean(acc.needsRelogin) });
+          results.push({ id, ok: true, action: "refreshed" });
+        } catch (err) {
+          results.push({ id, ok: false, error: safeErrorMessage(err) });
+        }
+      }
     }
-    credential.updatedAt = Date.now();
-    credential.needsRelogin = false;
-    credential.needsReloginReason = null;
-    if (JSON.stringify(credential) === before) {
-    }
-    const id = credential.id || identityOf(credential);
-    const idx = this.accounts.findIndex((a) => (a.id || identityOf(a)) === id);
-    if (idx >= 0) this.accounts[idx] = credential;
-    this.current = credential;
-    this.persistAll();
-    return redactCredential(credential);
+    return results;
   }
   view() {
     return redactCredential(this.get());
@@ -2059,6 +2585,13 @@ var CodeArtsAdapter = class {
     this.client = client;
     this.options = options;
     this.models = [];
+    this.usageLedger = options.usageLedger;
+  }
+  recordLedger(entry) {
+    try {
+      this.usageLedger?.record?.(entry);
+    } catch {
+    }
   }
   setModels(models) {
     this.models = Array.isArray(models) ? models : [];
@@ -2136,6 +2669,29 @@ var CodeArtsAdapter = class {
     return { model: resolved, stream: (options) => this.stream({ ...options, model: resolved.id }) };
   }
   async *stream(options) {
+    const prefs = this.prefs();
+    const explicitCredential = options.credential;
+    const candidates = explicitCredential ? [explicitCredential] : this.client.store.orderedAccounts(prefs.poolFailoverEnabled === true);
+    const seenAccountIds = /* @__PURE__ */ new Set();
+    let lastError;
+    for (const candidate of candidates) {
+      const candidateId = candidate?.id || sessionIdentityOf(candidate);
+      if (!candidateId || seenAccountIds.has(candidateId)) continue;
+      seenAccountIds.add(candidateId);
+      try {
+        for await (const chunk of this.streamOnce(options, candidate)) yield chunk;
+        return;
+      } catch (error) {
+        lastError = error;
+        const message = safeErrorMessage(error);
+        const credentialFailure = /needsRelogin|refresh|STS\d|APIG\.030|invalid_grant|DPoP|签名/i.test(message);
+        const mayContinue = credentialFailure || prefs.poolFailoverEnabled === true && candidates.length > 1;
+        if (!mayContinue || seenAccountIds.size >= candidates.length) break;
+      }
+    }
+    throw lastError ?? new Error("CodeArts \u65E0\u53EF\u7528\u8D26\u53F7");
+  }
+  async *streamOnce(options, candidate) {
     const resolved = await this.resolveModel(PROVIDER, options.model);
     const callOptions = { ...options };
     const requestedEffort = normalizeEffortId(firstDefinedValue(
@@ -2146,7 +2702,14 @@ var CodeArtsAdapter = class {
     )) || normalizeEffortId(callOptions.enable_thinking === false ? "none" : resolved.reasoning?.defaultEffort);
     if (requestedEffort) callOptions.reasoning_effort = requestedEffort;
     const payload = buildUpstreamPayload(callOptions, resolved);
-    const credential = options.credential ?? await this.client.store.ensure();
+    const credential = candidate?.accessKeyId ? candidate : await this.client.store.ensure(candidate?.id);
+    const startedAtMs = Date.now();
+    const ledgerPurpose = typeof options.purpose === "string" && options.purpose ? options.purpose : void 0;
+    let ttftMs;
+    let usageInfo;
+    let firstChunkSeen = false;
+    let sawContent = false;
+    let sawDone = false;
     const sessionIdentity = sessionIdentityOf(credential);
     const endpoint = this.client.baseUrl + CHAT_PATH;
     const headers = [
@@ -2199,8 +2762,6 @@ var CodeArtsAdapter = class {
       }
       const decoder = new TextDecoder();
       let buffer = "";
-      let sawContent = false;
-      let sawDone = false;
       let metadataEvents = 0;
       let metadataBytes = 0;
       for await (const value of response) {
@@ -2220,6 +2781,10 @@ var CodeArtsAdapter = class {
             event = JSON.parse(raw);
           } catch {
             continue;
+          }
+          if (!firstChunkSeen) {
+            firstChunkSeen = true;
+            ttftMs = Math.max(1, Date.now() - startedAtMs);
           }
           if (!sawContent) {
             metadataEvents += 1;
@@ -2246,7 +2811,10 @@ var CodeArtsAdapter = class {
               }
             }
           }
-          if (event?.usage) yield { type: "usage", usage: event.usage };
+          if (event?.usage) {
+            usageInfo = event.usage;
+            yield { type: "usage", usage: event.usage };
+          }
         }
       }
       if (!sawContent) throw new Error("CodeArts \u4E0A\u6E38\u6D41\u7ED3\u675F\u4F46\u672A\u8FD4\u56DE\u4EFB\u4F55\u5185\u5BB9\uFF08\u7A7A\u56DE\u7B54\u6309\u5931\u8D25\u5904\u7406\uFF0C\u4EE5\u4FBF\u6362\u8D26\u53F7\u91CD\u8BD5\uFF09");
@@ -2255,7 +2823,23 @@ var CodeArtsAdapter = class {
       throw new Error(safeErrorMessage(error));
     } finally {
       clearTimeout(timer);
-      await this.client.closeSession({ sessionId, identity: sessionIdentity });
+      try {
+        await this.client.closeSession({ sessionId, identity: sessionIdentity });
+      } catch {
+      }
+      const usage = usageInfo ?? {};
+      this.recordLedger({
+        atMs: startedAtMs,
+        accountId: credential.id || sessionIdentityOf(credential),
+        model: resolved.id,
+        ...ledgerPurpose ? { purpose: ledgerPurpose } : {},
+        ok: sawDone && (sawContent || usageInfo != null),
+        promptTokens: finiteNumber(usage.prompt_tokens, 0),
+        completionTokens: finiteNumber(usage.completion_tokens, 0),
+        cachedTokens: finiteNumber(usage.prompt_tokens_details?.cached_tokens, 0),
+        reasoningTokens: finiteNumber(usage.completion_tokens_details?.reasoning_tokens, 0),
+        ttftMs
+      });
     }
   }
   async probeModel(modelId, speedtest = false) {
@@ -2265,6 +2849,7 @@ var CodeArtsAdapter = class {
     let completionTokens = 0;
     try {
       for await (const chunk of this.stream({
+        purpose: "probe",
         model: modelId,
         messages: [
           {
@@ -2403,7 +2988,243 @@ function readFailures() {
   return [...failures];
 }
 
+// src/keeper.ts
+import { spawn } from "node:child_process";
+import { existsSync as existsSync2, mkdirSync as mkdirSync3, unlinkSync as unlinkSync2 } from "node:fs";
+import { dirname as dirname3, join as join3 } from "node:path";
+import { fileURLToPath } from "node:url";
+function keeperStatePath() {
+  return join3(stateDir(), "keeper.json");
+}
+function keeperLogPath() {
+  return join3(stateDir(), "keeper.log");
+}
+function keeperScriptPath() {
+  const here = dirname3(fileURLToPath(import.meta.url));
+  return join3(here, "keeper-main.js");
+}
+function readKeeperStatus(enabled) {
+  const state = readJson(keeperStatePath(), null);
+  const pid = Number(state?.pid) || 0;
+  const alive = pid > 0 && pidAlive(pid);
+  return {
+    enabled: Boolean(enabled),
+    alive,
+    ...alive ? { pid } : {},
+    ...typeof state?.lastBeatAt === "number" ? { lastBeatAt: state.lastBeatAt } : {},
+    logPath: keeperLogPath(),
+    ...state?.lastError ? { error: String(state.lastError) } : {}
+  };
+}
+function spawnKeeper() {
+  const script = keeperScriptPath();
+  if (!existsSync2(script)) {
+    return { ok: false, reason: "\u672A\u627E\u5230 lib/keeper-main.js\uFF0C\u8BF7\u91CD\u65B0\u6784\u5EFA\u63D2\u4EF6" };
+  }
+  const existing = readKeeperStatus(true);
+  if (existing.alive) {
+    return { ok: true, pid: existing.pid };
+  }
+  try {
+    mkdirSync3(dirname3(keeperStatePath()), { recursive: true });
+    const env = {
+      ...process.env,
+      ELECTRON_RUN_AS_NODE: "1",
+      DSH_CODEARTS_KEEPER_CHILD: "1"
+    };
+    const child = spawn(process.execPath, [script], {
+      detached: true,
+      stdio: "ignore",
+      windowsHide: true,
+      env
+    });
+    child.unref();
+    if (child.pid) {
+      atomicWrite(keeperStatePath(), { pid: child.pid, startedAt: Date.now(), lastBeatAt: Date.now() });
+      return { ok: true, pid: child.pid };
+    }
+    return { ok: false, reason: "\u672A\u80FD\u83B7\u53D6\u5B88\u62A4\u8FDB\u7A0B PID" };
+  } catch (err) {
+    return { ok: false, reason: err instanceof Error ? err.message : String(err) };
+  }
+}
+function stopKeeper() {
+  const state = readJson(keeperStatePath(), null);
+  const pid = Number(state?.pid) || 0;
+  if (pid > 0 && pidAlive(pid)) {
+    try {
+      process.kill(pid, "SIGTERM");
+    } catch {
+    }
+  }
+  try {
+    unlinkSync2(keeperStatePath());
+  } catch {
+  }
+  return { stopped: true, pid: pid || void 0 };
+}
+
+// src/usage-ledger.ts
+import { existsSync as existsSync3, mkdirSync as mkdirSync4, readFileSync as readFileSync4 } from "node:fs";
+import { dirname as dirname4, join as join4 } from "node:path";
+var MAX_EVENTS = 2e3;
+function usageLedgerFile() {
+  return join4(dshRootDir(), "dsh-connect-codearts", "usage-ledger.json");
+}
+function dayKeyOf(ms) {
+  const shifted = new Date(ms + WELFARE_DAY_OFFSET_MS);
+  const y = shifted.getUTCFullYear();
+  const m = String(shifted.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(shifted.getUTCDate()).padStart(2, "0");
+  return y + "-" + m + "-" + d;
+}
+function emptyBucket() {
+  return {
+    requests: 0,
+    ok: 0,
+    errors: 0,
+    promptTokens: 0,
+    completionTokens: 0,
+    cachedTokens: 0,
+    reasoningTokens: 0,
+    totalTokens: 0,
+    cacheHitRate: 0
+  };
+}
+function addToBucket(bucket, row) {
+  bucket.requests += 1;
+  if (row.ok) bucket.ok += 1;
+  else bucket.errors += 1;
+  bucket.promptTokens += row.promptTokens;
+  bucket.completionTokens += row.completionTokens;
+  bucket.cachedTokens += row.cachedTokens;
+  bucket.reasoningTokens += row.reasoningTokens;
+  bucket.totalTokens += row.totalTokens;
+}
+function finalizeBucket(bucket) {
+  bucket.cacheHitRate = bucket.promptTokens > 0 ? Number((bucket.cachedTokens / bucket.promptTokens * 100).toFixed(1)) : 0;
+  return bucket;
+}
+var CodeArtsUsageLedger = class {
+  constructor(file = usageLedgerFile()) {
+    this.file = file;
+    this.events = [];
+    this.flushTimer = null;
+    this.load();
+  }
+  load() {
+    try {
+      if (!existsSync3(this.file)) return;
+      const parsed = JSON.parse(readFileSync4(this.file, "utf8"));
+      if (Array.isArray(parsed?.events)) {
+        const cutoff = Date.now() - USAGE_LEDGER_RETENTION_MS;
+        this.events = parsed.events.filter((e) => e && Number(e.atMs) > cutoff).slice(-MAX_EVENTS);
+      }
+    } catch {
+      this.events = [];
+    }
+  }
+  flush() {
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer);
+      this.flushTimer = null;
+    }
+    try {
+      mkdirSync4(dirname4(this.file), { recursive: true });
+      atomicWrite(this.file, { version: 1, updatedAtMs: Date.now(), events: this.events.slice(-MAX_EVENTS) });
+    } catch {
+    }
+  }
+  scheduleFlush() {
+    if (this.flushTimer) return;
+    this.flushTimer = setTimeout(() => {
+      this.flushTimer = null;
+      this.flush();
+    }, 1500);
+    this.flushTimer.unref?.();
+  }
+  record(entry) {
+    const now = Number(entry?.atMs) || Date.now();
+    const promptTokens = Math.max(0, Number(entry?.promptTokens) || 0);
+    const completionTokens = Math.max(0, Number(entry?.completionTokens) || 0);
+    const cachedTokens = Math.max(0, Number(entry?.cachedTokens) || 0);
+    const reasoningTokens = Math.max(0, Number(entry?.reasoningTokens) || 0);
+    const totalTokens = Math.max(promptTokens + completionTokens, Number(entry?.totalTokens) || 0);
+    const row = {
+      atMs: now,
+      accountId: String(entry?.accountId || ""),
+      model: String(entry?.model || ""),
+      ok: entry?.ok !== false,
+      promptTokens,
+      completionTokens,
+      cachedTokens,
+      reasoningTokens,
+      totalTokens,
+      ...Number.isFinite(entry?.ttftMs) ? { ttftMs: Math.round(entry.ttftMs) } : {},
+      ...entry?.purpose ? { purpose: String(entry.purpose) } : {}
+    };
+    const cutoff = now - USAGE_LEDGER_RETENTION_MS;
+    if (this.events.length >= MAX_EVENTS) {
+      this.events = this.events.filter((e) => e.atMs > cutoff).slice(-(MAX_EVENTS - 1));
+    }
+    this.events.push(row);
+    this.scheduleFlush();
+    return row;
+  }
+  summary(now = Date.now()) {
+    const todayKey = dayKeyOf(now);
+    const cutoff = now - USAGE_LEDGER_RETENTION_MS;
+    const today = emptyBucket();
+    const total30d = emptyBucket();
+    const byAccount = {};
+    const modelMap = /* @__PURE__ */ new Map();
+    for (const ev of this.events) {
+      if (!ev || ev.atMs < cutoff) continue;
+      addToBucket(total30d, ev);
+      if (dayKeyOf(ev.atMs) === todayKey) addToBucket(today, ev);
+      if (ev.accountId) {
+        const acc = byAccount[ev.accountId] ?? {
+          requests: 0,
+          totalTokens: 0,
+          cachedTokens: 0,
+          reasoningTokens: 0,
+          lastUsedAtMs: 0
+        };
+        acc.requests += 1;
+        acc.totalTokens += ev.totalTokens;
+        acc.cachedTokens += ev.cachedTokens;
+        acc.reasoningTokens += ev.reasoningTokens;
+        if (ev.atMs > acc.lastUsedAtMs) acc.lastUsedAtMs = ev.atMs;
+        byAccount[ev.accountId] = acc;
+      }
+      if (ev.model) {
+        const m = modelMap.get(ev.model) ?? { model: ev.model, requests: 0, totalTokens: 0, ttftSum: 0, ttftCount: 0 };
+        m.requests += 1;
+        m.totalTokens += ev.totalTokens;
+        if (typeof ev.ttftMs === "number" && ev.ttftMs > 0) {
+          m.ttftSum += ev.ttftMs;
+          m.ttftCount += 1;
+        }
+        modelMap.set(ev.model, m);
+      }
+    }
+    const byModel = Array.from(modelMap.values()).map((m) => ({
+      model: m.model,
+      requests: m.requests,
+      totalTokens: m.totalTokens,
+      ...m.ttftCount > 0 ? { avgTtftMs: Math.round(m.ttftSum / m.ttftCount) } : {}
+    })).sort((a, b) => b.totalTokens - a.totalTokens || b.requests - a.requests);
+    return {
+      today: finalizeBucket(today),
+      total30d: finalizeBucket(total30d),
+      byAccount,
+      byModel
+    };
+  }
+};
+
 // src/upstream.ts
+import { randomBytes as randomBytes2 } from "node:crypto";
 function asArray(value) {
   return Array.isArray(value) ? value : [];
 }
@@ -2500,10 +3321,24 @@ function mergeModels(groups) {
   }
   return out;
 }
+function mapPackageStatus(rawStatus) {
+  const val = String(rawStatus ?? "").trim().toLowerCase();
+  if (val === "normal" || val === "active") return "active";
+  if (val === "closed" || val === "expired") return "expired";
+  if (val === "freeze" || val === "frozen") return "frozen";
+  return "unknown";
+}
+function describeWelfareError(code, msg) {
+  const raw = String(msg ?? "").trim();
+  if (code === 40001 || /already|重复|已领/i.test(raw)) return "AlreadyClaimed";
+  if (code === 40002 || /not eligible|不符合|无资格/i.test(raw)) return "NotEligible";
+  if (code === 40003 || /exhaust|已领完|库存/i.test(raw)) return "Unavailable";
+  return raw ? "Failed: " + raw : "Failed";
+}
 var METER_LABELS = {
   usageDataCodeCompletions: "\u4EE3\u7801\u8865\u5168\u989D\u5EA6",
   usageDataChatMessages: "\u5BF9\u8BDD\u6D88\u606F\u989D\u5EA6",
-  usageTokenChatMessages: "\u5BF9\u8BDD token \u989D\u5EA6",
+  usageTokenChatMessages: "\u5BF9\u8BDD Token \u989D\u5EA6",
   usageTotalPackageCredit: "\u5957\u9910\u79EF\u5206",
   usageBasicPackageCredit: "\u57FA\u7840\u5305\u79EF\u5206",
   usageOnDemandPackageCredit: "\u6309\u9700\u4ED8\u8D39\u79EF\u5206",
@@ -2519,6 +3354,7 @@ var CodeArtsUpstreamClient = class {
     this.modelWarnings = [];
     this.usageCache = /* @__PURE__ */ new Map();
     this.welfareCache = void 0;
+    this.welfareCacheByAccount = /* @__PURE__ */ new Map();
     this.sessionOpen = options.sessionOpen;
     this.sessionClose = options.sessionClose;
     this.clockNow = options.clockNow ?? (() => Date.now());
@@ -2536,7 +3372,7 @@ var CodeArtsUpstreamClient = class {
     };
   }
   async signedFetch(url, init = {}, options = {}) {
-    const credential = options.credential ?? await this.store.ensure();
+    const credential = options.credential ?? await this.store.ensure(options.accountId);
     const headers = [
       ["Accept", "application/json"],
       ["X-Language", UPSTREAM_LANGUAGE],
@@ -2547,11 +3383,26 @@ var CodeArtsUpstreamClient = class {
     const signed = signRequest(init.method ?? "GET", url, headers, init.body ?? "", credential, Boolean(options.includeHost), options);
     const outgoing = new Headers(Object.fromEntries(signed));
     outgoing.set("user-agent", "CodeArts-DSH/" + PLUGIN_VERSION);
-    return fetch(url, {
+    const response = await fetch(url, {
       ...init,
       headers: outgoing,
-      signal: options.signal ?? init.signal
+      signal: options.signal ?? init.signal ?? AbortSignal.timeout(2e4)
     });
+    if (!options._retried && !options.skipAuthRetry && (response.status === 401 || response.status === 403)) {
+      const id = credential.id || identityOf(credential);
+      if (this.store.canRefresh?.(credential)) {
+        const preview = await response.clone().text().catch(() => "");
+        if (response.status === 401 || /APIG\.030[13]|APIG\.0602|invalid_iam_token|expired/i.test(preview)) {
+          try {
+            await this.store.forceRefresh(id, credential.securityToken);
+            const updated = this.store.findAccount?.(id) ?? await this.store.ensure(id);
+            return this.signedFetch(url, init, { ...options, credential: updated, _retried: true });
+          } catch {
+          }
+        }
+      }
+    }
+    return response;
   }
   async readJsonResponse(response, limit = MAX_RESPONSE_BYTES) {
     const text = await response.text();
@@ -2560,6 +3411,24 @@ var CodeArtsUpstreamClient = class {
       return JSON.parse(text);
     } catch {
       throw new Error("CodeArts \u4E0A\u6E38\u54CD\u5E94\u4E0D\u662F\u5408\u6CD5 JSON");
+    }
+  }
+  async fetchCurrentUser(credential) {
+    try {
+      const response = await this.signedFetch(this.baseUrl + CURRENT_USER_PATH, {
+        method: "GET",
+        headers: { "Content-Type": "application/json", "Agent-Type": "PromptCenter" }
+      }, { credential, skipAuthRetry: true, signal: AbortSignal.timeout(1e4) });
+      if (!response.ok) return null;
+      const json3 = await this.readJsonResponse(response);
+      const data = json3?.data ?? json3 ?? {};
+      const userId = String(firstDefined(data.user_id, data.userId, "") ?? "").trim();
+      const userName = String(firstDefined(data.user_name, data.userName, data.nick_name, data.nickName, "") ?? "").trim();
+      const domainId = String(firstDefined(data.domain_id, data.domainId, "") ?? "").trim();
+      if (!userId && !userName && !domainId) return null;
+      return { userId, userName, domainId };
+    } catch {
+      return null;
     }
   }
   async refreshModels(force = false) {
@@ -2654,16 +3523,20 @@ var CodeArtsUpstreamClient = class {
     const seen = /* @__PURE__ */ new Set();
     const add = (name2, remain, total, used, expireAt, unit = "\u79EF\u5206") => {
       const value = finiteNumber2(remain);
-      if (!(value > 0)) return;
       const totalValue = finiteOptional(total);
+      if (!(value > 0) && !(totalValue !== void 0 && totalValue > 0)) return;
+      const effTotal = totalValue !== void 0 && totalValue > 0 ? totalValue : value;
       const usedValue = finiteOptional(used);
+      const effUsed = usedValue !== void 0 && usedValue >= 0 ? usedValue : effTotal > value ? Math.max(0, effTotal - value) : 0;
+      const percent2 = effTotal > 0 ? Math.min(100, Math.max(0, Math.round(effUsed / effTotal * 100))) : 0;
       const row = {
         name: String(name2 ?? "\u79EF\u5206"),
         remain: value,
         startAt: null,
         expireAt: validExpiry(expireAt, now) ? expireAt : null,
-        total: totalValue !== void 0 && totalValue > 0 ? totalValue : value,
-        used: usedValue !== void 0 && usedValue >= 0 ? usedValue : totalValue && totalValue > value ? Math.max(0, totalValue - value) : 0,
+        total: effTotal,
+        used: effUsed,
+        percent: percent2,
         unit: String(unit || "\u79EF\u5206")
       };
       const key = row.name + ":" + compact(row.remain) + ":" + String(row.expireAt ?? "");
@@ -2686,13 +3559,15 @@ var CodeArtsUpstreamClient = class {
     for (const [mName, metric] of metricMap.entries()) {
       const label = METER_LABELS[mName] || mName;
       const remain = finiteOptional(firstDefined(metric.package_credit_remain, metric.remain, metric.creditRemaining, metric.value));
-      if (remain === void 0 || !(remain > 0)) continue;
       const total = finiteOptional(firstDefined(metric.package_credit_amount, metric.total, metric.creditTotal));
       const used = finiteOptional(firstDefined(metric.package_credit_used, metric.used, metric.creditUsed));
       if (mName === "usageTotalPackageCredit") {
-        totalRow = { label, total, used, remain };
+        if (remain !== void 0 || total !== void 0 && total > 0) {
+          totalRow = { label, total, used, remain: remain ?? 0 };
+        }
         continue;
       }
+      if (remain === void 0 || !(remain > 0) && !(total && total > 0)) continue;
       partsSum += remain;
       anyPart = true;
       add(label, remain, total, used, fallbackExpiry, "\u79EF\u5206");
@@ -2716,14 +3591,15 @@ var CodeArtsUpstreamClient = class {
       }
     }
     const totalRemain = totalRow ? totalRow.remain : finiteNumber2(getRoot("usageTotalPackageCredit", "package_credit_remain", "creditRemain"));
+    const totalAmount = totalRow?.total ?? finiteOptional(getRoot("package_credit_total", "creditTotal"));
     const duplicateTotal = anyPart && totalRemain > 0 && Math.abs(partsSum - totalRemain) <= Math.max(Math.abs(totalRemain) * 1e-6, Number.EPSILON);
-    const expiring = finiteNumber2(firstDefined(root.package_credit_expiring_amount, root.expiringAmount));
-    if (!duplicateTotal && totalRemain > 0) {
+    const expiring = finiteNumber2(firstDefined(root.package_credit_expiring_amount, root.expiringAmount, metricMap.get("usageTotalPackageCredit")?.package_credit_expiring_amount));
+    if (!duplicateTotal && (totalRemain > 0 || totalAmount !== void 0 && totalAmount > 0)) {
       const expiry = expiring > 0 ? now + CREDIT_WINDOW_MS - ESTIMATE_GUARD_MS : fallbackExpiry;
       add(
         "\u5957\u9910\u79EF\u5206",
         totalRemain,
-        totalRow?.total ?? firstDefined(root.package_credit_total, root.creditTotal),
+        totalAmount,
         totalRow?.used,
         expiry,
         "\u79EF\u5206"
@@ -2754,7 +3630,7 @@ var CodeArtsUpstreamClient = class {
     else this.usageCache.clear();
   }
   async usage(options = {}) {
-    const credential = options.credential ?? await this.store.ensure();
+    const credential = options.credential ?? await this.store.ensure(options.accountId);
     const accountId = credential.id || identityOf(credential);
     const now = this.clockNow();
     const cached = this.usageCache.get(accountId);
@@ -2772,25 +3648,36 @@ var CodeArtsUpstreamClient = class {
     const data = await this.readJsonResponse(response);
     const root = data?.data ?? data ?? {};
     const credits = this.creditRows(root);
+    const metrics = asArray(root.metrics);
+    const totalMetric = metrics.find((m) => m?.name === "usageTotalPackageCredit" || m?.key === "package_credit_remain");
+    const tokenMetric = metrics.find((m) => m?.name === "usageTokenChatMessages");
     const sumFromRows = credits.reduce((acc, row) => acc + finiteNumber2(row.remain), 0);
     const rawAvailable = finiteNumber2(firstDefined(
+      totalMetric?.package_credit_remain,
       root.package_credit_remain,
       root.creditRemain,
-      root.available,
-      asArray(root.metrics).find?.((m) => m?.key === "package_credit_remain" || m?.name === "usageTotalPackageCredit")?.package_credit_remain,
-      asArray(root.metrics).find?.((m) => m?.key === "package_credit_remain")?.value
+      root.available
     ));
     const available = sumFromRows > 0 ? sumFromRows : rawAvailable;
+    const totalCredit = finiteOptional(totalMetric?.package_credit_amount) ?? (credits.length ? credits.reduce((acc, r) => acc + finiteNumber2(r.total), 0) : void 0);
+    const usedCredit = finiteOptional(totalMetric?.package_credit_used) ?? (credits.length ? credits.reduce((acc, r) => acc + finiteNumber2(r.used), 0) : void 0);
+    const rawPct = finiteOptional(totalMetric?.value);
+    const usagePercent = rawPct !== void 0 ? Math.min(100, Math.max(0, Math.round(rawPct))) : totalCredit && totalCredit > 0 && usedCredit !== void 0 ? Math.min(100, Math.max(0, Math.round(usedCredit / totalCredit * 100))) : void 0;
     const pkg = root.package && typeof root.package === "object" ? root.package : null;
     const planName = String(firstDefined(
-      pkg?.package_name_en,
       pkg?.package_name_cn,
+      pkg?.package_name_en,
       root.plan_name,
       root.planName,
       root.subscription?.planName
     ) ?? "").trim();
+    const planStatus = mapPackageStatus(pkg?.status ?? root.status);
+    const isCreditPackage = Boolean(pkg?.is_credit_package ?? (totalCredit !== void 0 && totalCredit > 0) ?? credits.length > 0);
+    const isTokenPackage = Boolean(pkg?.is_token_package);
+    const resetDate = String(firstDefined(root.end_date, root.endDate, pkg?.end_time, "") ?? "").trim();
+    const packageUrl = String(firstDefined(pkg?.package_url, root.package_url, "") ?? "").trim();
     const wallets = [];
-    for (const metric of asArray(root.metrics)) {
+    for (const metric of metrics) {
       const mName = String(firstDefined(metric?.name, metric?.key, "") ?? "").trim();
       if (!mName || metric?.show === false || metric?.show === "false") continue;
       const remain = finiteOptional(metric.package_credit_remain);
@@ -2808,21 +3695,46 @@ var CodeArtsUpstreamClient = class {
         unit: remain !== void 0 ? "\u79EF\u5206" : "token"
       });
     }
+    const tokenQuota = tokenMetric && (finiteNumber2(tokenMetric.package_token_amount) > 1 || finiteNumber2(tokenMetric.usage_token_num) > 0) ? {
+      usedTokens: finiteNumber2(tokenMetric.usage_token_num),
+      totalTokens: finiteNumber2(tokenMetric.package_token_amount),
+      remainTokens: Math.max(0, finiteNumber2(tokenMetric.package_token_amount) - finiteNumber2(tokenMetric.usage_token_num))
+    } : void 0;
     const expiringRows = credits.filter((r) => typeof r.expireAt === "number" && validExpiry(r.expireAt, now));
-    const expiring7dAmount = expiringRows.reduce((acc, r) => acc + finiteNumber2(r.remain), 0);
+    const metricExpiring = finiteNumber2(firstDefined(totalMetric?.package_credit_expiring_amount, root.package_credit_expiring_amount));
+    const expiring7dAmount = Math.max(
+      expiringRows.reduce((acc, r) => acc + finiteNumber2(r.remain), 0),
+      metricExpiring
+    );
     const nearestExpireAt = expiringRows.length ? Math.min(...expiringRows.map((r) => r.expireAt)) : null;
+    let availableView;
+    if (available > 0) availableView = "\u53EF\u7528 " + compact(available) + " \u79EF\u5206";
+    else if (totalCredit && totalCredit > 0) availableView = "\u79EF\u5206\u5DF2\u7528\u5C3D (0 / " + compact(totalCredit) + ")";
+    else if (isTokenPackage && tokenQuota) availableView = "Token \u5957\u9910\uFF08\u5269\u4F59 " + compact(tokenQuota.remainTokens) + "\uFF09";
+    else availableView = "\u6682\u65E0\u53EF\u7528\u79EF\u5206";
     const snapshot2 = {
       available,
-      availableView: available > 0 ? "\u53EF\u7528 " + compact(available) + " \u79EF\u5206" : "\u6682\u65E0\u53EF\u7528\u79EF\u5206",
+      availableView,
       planName,
+      planStatus,
+      isCreditPackage,
+      isTokenPackage,
+      ...totalCredit !== void 0 ? { totalCredit } : {},
+      ...usedCredit !== void 0 ? { usedCredit } : {},
+      ...usagePercent !== void 0 ? { usagePercent } : {},
+      ...resetDate ? { resetDate } : {},
+      ...packageUrl ? { packageUrl } : {},
+      fetchedAt: now,
       source: "account",
       credits,
-      sources: [{ name: "account", label: "\u8D26\u53F7\u4E3B\u989D\u5EA6", remain: available, unit: "\u79EF\u5206" }],
+      sources: [{ name: "account", label: "\u8D26\u53F7\u4E3B\u989D\u5EA6", remain: available, total: totalCredit, used: usedCredit, unit: "\u79EF\u5206" }],
       wallets,
+      ...tokenQuota ? { tokenQuota } : {},
       subscription: {
         planName,
         planCode: String(pkg?.spec_code ?? ""),
-        resetDate: String(root.end_date ?? "")
+        resetDate,
+        status: planStatus
       },
       ...expiring7dAmount > 0 ? { expiring7dAmount } : {},
       nearestExpireAt
@@ -2830,19 +3742,107 @@ var CodeArtsUpstreamClient = class {
     this.usageCache.set(accountId, { atMs: now, credits: snapshot2 });
     return snapshot2;
   }
-  async welfareCampaigns(force = false) {
-    const now = this.clockNow();
-    if (!force && this.welfareCache && now - this.welfareCache.atMs < WELFARE_CACHE_TTL_MS) {
-      return this.welfareCache.value;
+  /** 并发拉取所有可签名账号的积分，并汇总跨账号总池。 */
+  async usageForAllAccounts(force = false) {
+    const allAccounts = (this.store.accounts ?? []).filter((a) => a && a.accessKeyId && a.secretAccessKey && a.loginType !== "web-cookie");
+    const activeId = this.store.getActiveId?.();
+    await Promise.allSettled(allAccounts.map(async (acc) => {
+      const id = acc.id || identityOf(acc);
+      if (acc.needsRelogin) return;
+      try {
+        const cred = await this.store.ensure(id);
+        await this.usage({ credential: cred, force });
+      } catch (err) {
+        this.usageCache.set(id, {
+          atMs: this.clockNow(),
+          credits: this.usageCache.get(id)?.credits,
+          error: safeErrorMessage(err)
+        });
+      }
+    }));
+    let totalAvailable = 0;
+    let totalQuota = 0;
+    let totalUsed = 0;
+    let totalExpiring7d = 0;
+    let nearestExpireAt = null;
+    let loadedCount = 0;
+    for (const acc of allAccounts) {
+      const id = acc.id || identityOf(acc);
+      const cached = this.usageCache.get(id)?.credits;
+      if (!cached) continue;
+      loadedCount += 1;
+      totalAvailable += finiteNumber2(cached.available);
+      totalQuota += finiteNumber2(cached.totalCredit, cached.available);
+      totalUsed += finiteNumber2(cached.usedCredit);
+      totalExpiring7d += finiteNumber2(cached.expiring7dAmount);
+      if (typeof cached.nearestExpireAt === "number" && cached.nearestExpireAt > 0) {
+        nearestExpireAt = nearestExpireAt === null ? cached.nearestExpireAt : Math.min(nearestExpireAt, cached.nearestExpireAt);
+      }
     }
-    const url = this.apiBase + WELFARE_DELIVERY_PATH;
+    const activeCache = activeId ? this.usageCache.get(activeId) : void 0;
+    return {
+      activeCredits: activeCache?.credits,
+      activeError: activeCache?.error,
+      summary: {
+        totalAvailable,
+        totalQuota,
+        totalUsed,
+        totalExpiring7d,
+        nearestExpireAt,
+        accountCount: allAccounts.length,
+        loadedCount
+      }
+    };
+  }
+  async welfareRequest(path, method, credential, bodyObj, signal) {
+    const url = this.baseUrl + path;
+    const body = bodyObj !== void 0 ? JSON.stringify(bodyObj) : void 0;
+    const headers = {
+      "Content-Type": "application/json",
+      "X-Language": "zh-cn",
+      "x-snap-traceid": randomBytes2(16).toString("hex"),
+      "Agent-Type": "PromptCenter",
+      ...credential.securityToken ? { "x-auth-token": credential.securityToken } : {}
+    };
     const response = await this.signedFetch(url, {
-      method: "GET",
-      headers: { "Content-Type": "application/json", "Agent-Type": "PromptCenter" }
-    }, { includeHost: true, domainless: true });
-    if (!response.ok) return this.welfareCache?.value ?? [];
-    const data = await this.readJsonResponse(response).catch(() => ({}));
-    if (finiteNumber2(data?.code, -1) !== 0) return this.welfareCache?.value ?? [];
+      method,
+      headers,
+      ...body !== void 0 ? { body } : {}
+    }, { credential, includeHost: false, domainless: false, signal });
+    const text = await response.text().catch(() => "");
+    if (!response.ok) {
+      throw new Error("HTTP " + response.status + (text ? "\uFF1A" + text.slice(0, 200) : ""));
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      throw new Error("\u798F\u5229\u63A5\u53E3\u8FD4\u56DE\u975E JSON\uFF1A" + text.slice(0, 200));
+    }
+    return parsed;
+  }
+  async welfareCampaigns(force = false, options = {}) {
+    const credential = options.credential ?? await this.store.ensure(options.accountId);
+    const accountId = credential.id || identityOf(credential);
+    const now = this.clockNow();
+    const acctCached = this.welfareCacheByAccount.get(accountId);
+    if (!force && acctCached && now - acctCached.atMs < WELFARE_CACHE_TTL_MS) {
+      this.welfareCache = acctCached;
+      return acctCached.value;
+    }
+    let data;
+    try {
+      data = await this.welfareRequest(WELFARE_DELIVERY_PATH, "GET", credential, void 0, options.signal);
+    } catch (err) {
+      if (acctCached?.value) return acctCached.value;
+      throw err;
+    }
+    const code = finiteNumber2(data?.code, 0);
+    if (code !== 0 && data?.code !== void 0) {
+      const msg = String(data?.message ?? data?.error_msg ?? "code=" + code);
+      if (acctCached?.value) return acctCached.value;
+      throw new Error("\u83B7\u53D6\u798F\u5229\u6D3B\u52A8\u5931\u8D25\uFF1A" + msg);
+    }
     const rows = asArray(firstDefined(data?.data?.items, data?.data?.campaigns, data?.campaigns, data?.data));
     const mapped = rows.map((row) => {
       const id = String(firstDefined(row.campaignId, row.id) ?? "");
@@ -2859,7 +3859,9 @@ var CodeArtsUpstreamClient = class {
         benefitUnit: String(firstDefined(row.benefitUnit, row.benefit_unit, ""))
       };
     }).filter((row) => row.id);
-    this.welfareCache = { atMs: now, value: mapped };
+    const entry = { atMs: now, value: mapped };
+    this.welfareCacheByAccount.set(accountId, entry);
+    this.welfareCache = entry;
     return mapped;
   }
   welfareLedgerSummary() {
@@ -2880,9 +3882,10 @@ var CodeArtsUpstreamClient = class {
       lastOutcome: ledger.lastOutcome || (ledger.accepted ? "Confirmed" : void 0)
     };
   }
-  async claim(campaignId) {
+  async claim(campaignId, options = {}) {
     const id = String(campaignId ?? "");
     if (!id) return "NotEligible";
+    const credential = options.credential ?? await this.store.ensure(options.accountId);
     const now = this.clockNow();
     const dayKey = String(Math.floor((now + WELFARE_DAY_OFFSET_MS) / 864e5));
     const ledger = readJson(ledgerPath(), { version: WELFARE_LEDGER_VERSION, day: dayKey, attempts: {}, lastAttemptMs: 0, accepted: false, campaigns: {} });
@@ -2892,7 +3895,7 @@ var CodeArtsUpstreamClient = class {
     ledger.attempts ??= {};
     ledger.campaigns ??= {};
     const attempt = ledger.attempts[dayKey] ?? { count: 0, lastAt: 0 };
-    if (finiteNumber2(attempt.count) >= WELFARE_MAX_ATTEMPTS || now - finiteNumber2(attempt.lastAt) < WELFARE_MIN_GAP_MS) {
+    if (finiteNumber2(attempt.count) >= WELFARE_MAX_ATTEMPTS || !options.ignoreMinGap && now - finiteNumber2(attempt.lastAt) < WELFARE_MIN_GAP_MS) {
       return "Skipped";
     }
     attempt.count = finiteNumber2(attempt.count) + 1;
@@ -2905,35 +3908,52 @@ var CodeArtsUpstreamClient = class {
     const idempotentKey = "claim_" + id + "_" + now;
     ledger.campaigns[idempotentKey] = { campaignId: id, idempotentKey, claimed: false, confirmed: false, createdAt: now };
     atomicWrite(ledgerPath(), ledger);
-    const claimResponse = await this.signedFetch(this.apiBase + WELFARE_CLAIM_PATH, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "Agent-Type": "PromptCenter" },
-      body: JSON.stringify({ campaignId: id, idempotentKey, channel: "IDE" })
-    }, { includeHost: true, domainless: true });
-    const claimJson = await this.readJsonResponse(claimResponse).catch(() => ({}));
-    if (finiteNumber2(claimJson?.code, -1) !== 0 || String(claimJson?.data?.campaignId ?? id) !== id) {
-      ledger.lastOutcome = "Skipped";
+    let claimJson;
+    try {
+      claimJson = await this.welfareRequest(WELFARE_CLAIM_PATH, "POST", credential, {
+        campaignId: Number(id) || id,
+        idempotentKey,
+        channel: "IDE"
+      });
+    } catch (err) {
+      const outcome = "Failed: " + safeErrorMessage(err);
+      ledger.lastOutcome = outcome;
       atomicWrite(ledgerPath(), ledger);
-      return "Skipped";
+      return outcome;
+    }
+    const claimCode = finiteNumber2(claimJson?.code, 0);
+    if (claimCode !== 0 && claimJson?.code !== void 0) {
+      const outcome = describeWelfareError(claimCode, claimJson?.message);
+      ledger.lastOutcome = outcome;
+      if (outcome === "AlreadyClaimed") ledger.accepted = true;
+      atomicWrite(ledgerPath(), ledger);
+      return outcome;
     }
     ledger.campaigns[idempotentKey].claimed = true;
     atomicWrite(ledgerPath(), ledger);
-    const confirmResponse = await this.signedFetch(this.apiBase + WELFARE_CONFIRM_PATH, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "Agent-Type": "PromptCenter" },
-      body: JSON.stringify({ campaignId: id })
-    }, { includeHost: true, domainless: true });
-    const confirmJson = await this.readJsonResponse(confirmResponse).catch(() => ({}));
-    if (finiteNumber2(confirmJson?.code, -1) !== 0) {
-      ledger.lastOutcome = "Skipped";
+    let confirmJson;
+    try {
+      confirmJson = await this.welfareRequest(WELFARE_CONFIRM_PATH, "POST", credential, {
+        campaignId: Number(id) || id
+      });
+    } catch (err) {
+      const outcome = "Failed: " + safeErrorMessage(err);
+      ledger.lastOutcome = outcome;
       atomicWrite(ledgerPath(), ledger);
-      return "Skipped";
+      return outcome;
+    }
+    const confirmCode = finiteNumber2(confirmJson?.code, 0);
+    if (confirmCode !== 0 && confirmJson?.code !== void 0) {
+      const outcome = describeWelfareError(confirmCode, confirmJson?.message);
+      ledger.lastOutcome = outcome;
+      atomicWrite(ledgerPath(), ledger);
+      return outcome;
     }
     ledger.campaigns[idempotentKey].confirmed = true;
     atomicWrite(ledgerPath(), ledger);
-    const after = await this.welfareCampaigns();
+    const after = await this.welfareCampaigns(true, { credential }).catch(() => []);
     const row = after.find((item) => item.id === id);
-    if (!row || row.claimable || !["CONFIRMED", "CONSUMED"].includes(row.status)) {
+    if (row && (row.claimable || !["CONFIRMED", "CONSUMED"].includes(row.status))) {
       ledger.lastOutcome = "Pending";
       atomicWrite(ledgerPath(), ledger);
       return "Pending";
@@ -2946,7 +3966,7 @@ var CodeArtsUpstreamClient = class {
 };
 
 // src/index.ts
-import { randomBytes as randomBytes2 } from "node:crypto";
+import { randomBytes as randomBytes3 } from "node:crypto";
 var Config = Schema.object({
   enabled: Schema.boolean().default(true).description("Enable the CodeArts provider route").volatile(),
   baseUrl: Schema.string().default(BASE_URL).description("CodeArts gateway base URL").volatile(),
@@ -2958,6 +3978,8 @@ var Config = Schema.object({
   iconStyle: Schema.string().default("color").description("Plugin icon style: color or mono").volatile(),
   stripHarnessIdentity: Schema.boolean().default(true).description("Avoid sending foreign agent identities to CodeArts").volatile(),
   poolFailoverEnabled: Schema.boolean().default(false).description("Try fallback saved accounts if active account stream fails").volatile(),
+  autoClaim: Schema.boolean().default(false).description("Automatically claim available welfare campaigns in the background").volatile(),
+  keepAliveDaemon: Schema.boolean().default(false).description("Run a detached keeper process that renews refresh_token while DSH is closed").volatile(),
   sessionOpenCapability: Schema.string().default("").description("Optional host capability name used to open a CodeArts session").volatile(),
   sessionCloseCapability: Schema.string().default("").description("Optional host capability name used to close a CodeArts session").volatile(),
   credentialRefreshCapability: Schema.string().default("").description("Optional host capability name used to refresh CodeArts credentials").volatile(),
@@ -3032,8 +4054,10 @@ function capabilitiesFromConfig(cfg) {
     iconStyle: cfg.iconStyle === "mono" ? "mono" : "color",
     stripHarnessIdentity: cfg.stripHarnessIdentity !== false,
     poolFailoverEnabled: cfg.poolFailoverEnabled === true,
-    baseUrl: String(cfg.baseUrl || BASE_URL).replace(/\/$/, ""),
-    apiBase: String(cfg.apiBase || RESOURCE_URL).replace(/\/$/, ""),
+    autoClaim: cfg.autoClaim === true,
+    keepAliveDaemon: cfg.keepAliveDaemon === true,
+    baseUrl: String(cfg.baseUrl || BASE_URL).replace(/\$/, ""),
+    apiBase: String(cfg.apiBase || RESOURCE_URL).replace(/\$/, ""),
     sessionOpenCapability: String(cfg.sessionOpenCapability || ""),
     sessionCloseCapability: String(cfg.sessionCloseCapability || ""),
     credentialRefreshCapability: String(cfg.credentialRefreshCapability || ""),
@@ -3071,6 +4095,7 @@ function apply(ctx, initialConfig) {
   const settingsNs = settingsNamespaceOf(ctx);
   const store = new CodeArtsCredentialStore();
   const probeStore = /* @__PURE__ */ new Map();
+  const usageLedger = new CodeArtsUsageLedger();
   const getSettings = () => {
     try {
       return ctx?.get?.("settings") ?? ctx?.settings;
@@ -3141,18 +4166,10 @@ function apply(ctx, initialConfig) {
   };
   const adapter = new CodeArtsAdapter(client, {
     stripHarnessIdentity: config.stripHarnessIdentity,
-    getPreferences
+    getPreferences,
+    usageLedger
   });
   const disposers = [];
-  const refreshCatalogBackground = () => {
-    if (!store.get()) return;
-    void client.refreshModels().then(() => {
-      adapter.setModels(client.models);
-      refreshModelDiscovery();
-    }).catch((error) => {
-      recordFailure(error);
-    });
-  };
   const refreshModelDiscovery = () => {
     try {
       ctx.llm?.refreshModelDiscovery?.(settingsNs);
@@ -3162,6 +4179,15 @@ function apply(ctx, initialConfig) {
       ctx.emit?.("llm/models-updated", { provider: PROVIDER });
     } catch {
     }
+  };
+  const refreshCatalogBackground = () => {
+    if (!store.get()) return;
+    void client.refreshModels().then(() => {
+      adapter.setModels(client.models);
+      refreshModelDiscovery();
+    }).catch((error) => {
+      recordFailure(error);
+    });
   };
   const disposeHandle = (handle) => {
     try {
@@ -3210,6 +4236,15 @@ function apply(ctx, initialConfig) {
     });
   }
   disposers.push(() => disposeHandle(discoveryHandle));
+  const backfillIdentity = async (credentialOrId) => {
+    try {
+      const acc = typeof credentialOrId === "string" ? store.findAccount(credentialOrId) : credentialOrId;
+      if (!acc?.accessKeyId || !acc?.secretAccessKey) return;
+      const info = await client.fetchCurrentUser(acc);
+      if (info) store.updateAccountIdentity(acc.id || identityOf(acc), info);
+    } catch {
+    }
+  };
   const saveOAuthCredential = async (tokenFields, pkce, dpopKeyPair, extra2 = {}) => {
     const saved = store.set({
       ...tokenFields,
@@ -3223,6 +4258,10 @@ function apply(ctx, initialConfig) {
     }, { source: "oauth-web" });
     client.clearUsageCache();
     try {
+      await backfillIdentity(saved.identity);
+    } catch {
+    }
+    try {
       await client.refreshModels(true);
       adapter.setModels(client.models);
     } catch {
@@ -3231,11 +4270,71 @@ function apply(ctx, initialConfig) {
     logInfo("oauth credential saved:", saved.identity);
     return saved;
   };
+  let keepAliveTimer;
+  let keepAliveRunning = false;
+  const runAutoClaimSweep = async () => {
+    const live = readLiveConfig();
+    if (live.autoClaim !== true) return;
+    const summary = client.welfareLedgerSummary();
+    const now = Date.now();
+    if (summary.todayAttempts >= summary.maxAttempts) return;
+    if (summary.nextEligibleAtMs && now < summary.nextEligibleAtMs) return;
+    const campaigns = await client.welfareCampaigns(true);
+    const target = campaigns.find((item) => item.claimable);
+    if (!target) return;
+    const outcome = await client.claim(target.id);
+    logInfo("auto claim outcome:", target.campaignId, outcome);
+    if (outcome === "Confirmed") client.clearUsageCache();
+  };
+  const keepAliveLoop = async () => {
+    if (keepAliveRunning) return;
+    keepAliveRunning = true;
+    try {
+      const live = readLiveConfig();
+      if (!store.get()) return;
+      const keeper = readKeeperStatus(live.keepAliveDaemon === true);
+      const results = await store.reviveAndMaintainAll({ skipStsRefresh: keeper.alive });
+      const failed = results.filter((r) => !r.ok);
+      if (failed.length) recordFailure("keepalive: " + failed.map((r) => (r.id || "") + " " + (r.error || "")).join(" | ").slice(0, 400));
+      const refreshed = results.filter((r) => r.ok && r.action === "refreshed");
+      if (refreshed.length) logInfo("keepalive refreshed accounts:", refreshed.map((r) => r.id).join(","));
+      try {
+        await runAutoClaimSweep();
+      } catch (error) {
+        recordFailure(error);
+      }
+    } catch (error) {
+      recordFailure(error);
+    } finally {
+      keepAliveRunning = false;
+    }
+  };
+  const scheduleKeepAlive = () => {
+    if (keepAliveTimer) return;
+    keepAliveTimer = setTimeout(() => {
+      keepAliveTimer = void 0;
+      void keepAliveLoop().finally(() => scheduleKeepAlive());
+    }, KEEP_ALIVE_INTERVAL_MS);
+    keepAliveTimer.unref?.();
+  };
+  const setKeepAlive = async (enabled) => {
+    await writeConfigPatch({ keepAliveDaemon: Boolean(enabled) });
+    if (enabled) {
+      const outcome = spawnKeeper();
+      if (!outcome.ok) recordFailure("keeper spawn failed: " + (outcome.reason || "unknown"));
+      else logInfo("keeper spawned pid:", outcome.pid);
+    } else {
+      stopKeeper();
+      logInfo("keeper stopped");
+    }
+    scheduleKeepAlive();
+    return readKeeperStatus(enabled);
+  };
   let detailInflight = null;
   const runDetailFetch = (force) => {
     if (detailInflight) return detailInflight;
     detailInflight = Promise.allSettled([
-      client.usage({ force }),
+      client.usageForAllAccounts(force),
       client.listModels(force).then((list) => {
         adapter.setModels(client.models);
         return list;
@@ -3246,6 +4345,7 @@ function apply(ctx, initialConfig) {
     });
     return detailInflight;
   };
+  let pendingKeeperToggle;
   const buildSnapshot = async (options = {}) => {
     const startedAtMs = Date.now();
     const live = readLiveConfig();
@@ -3254,13 +4354,46 @@ function apply(ctx, initialConfig) {
     const activeId = active ? active.id || identityOf(active) : void 0;
     let credits;
     let creditsError;
+    let creditsSummary;
     let campaigns = [];
     let campaignsError;
     if (active) {
+      let totalAvailable = 0;
+      let loadedCount = 0;
+      let totalQuota = 0;
+      let totalUsed = 0;
+      let totalExpiring7d = 0;
+      let nearestExpireAtMs;
+      for (const acc of store.accounts) {
+        const cached = client.getCachedUsage(acc.id || identityOf(acc))?.credits;
+        if (!cached) continue;
+        loadedCount += 1;
+        totalAvailable += Number(cached.available) || 0;
+        if (Number.isFinite(cached.totalCredit)) totalQuota += Number(cached.totalCredit) || 0;
+        if (Number.isFinite(cached.usedCredit)) totalUsed += Number(cached.usedCredit) || 0;
+        totalExpiring7d += Number(cached.expiring7dAmount) || 0;
+        const candidate = Number(cached.nearestExpireAt);
+        if (Number.isFinite(candidate) && candidate > 0 && (nearestExpireAtMs === void 0 || candidate < nearestExpireAtMs)) {
+          nearestExpireAtMs = candidate;
+        }
+      }
+      if (loadedCount > 0) {
+        creditsSummary = {
+          totalAvailable,
+          totalQuota,
+          totalUsed,
+          totalExpiring7d,
+          ...nearestExpireAtMs !== void 0 ? { nearestExpireAt: nearestExpireAtMs } : { nearestExpireAt: null },
+          accountCount: store.accounts.length,
+          loadedCount
+        };
+      }
       if (options.detail || options.refresh) {
         const [usageResult, modelsResult, welfareResult] = await runDetailFetch(Boolean(options.refresh));
         if (usageResult.status === "fulfilled") {
-          credits = usageResult.value;
+          credits = usageResult.value.activeCredits;
+          creditsError = usageResult.value.activeError;
+          creditsSummary = usageResult.value.summary;
         } else {
           creditsError = safeErrorMessage(usageResult.reason);
           recordFailure(creditsError);
@@ -3307,6 +4440,9 @@ function apply(ctx, initialConfig) {
       desktopCandidates: store.discoverDesktopCandidates(),
       ...credits ? { credits } : {},
       ...creditsError ? { creditsError } : {},
+      ...creditsSummary ? { creditsSummary } : {},
+      ...options.detail ? { usageLedger: usageLedger.summary() } : {},
+      keeper: readKeeperStatus(live.keepAliveDaemon === true),
       models,
       visibleModelIds,
       visibleModelsExplicit,
@@ -3386,8 +4522,10 @@ function apply(ctx, initialConfig) {
           logInfo("credential saved:", saved.identity);
           return saved;
         })],
-        [ROUTE_PREFIX + "/credential/refresh", jsonHandler(async () => {
-          const refreshed = await store.refresh();
+        [ROUTE_PREFIX + "/credential/refresh", jsonHandler(async (req) => {
+          const body = await readBody(req).catch(() => ({}));
+          const targetId = String(body.accountId || "") || void 0;
+          const refreshed = await store.refresh(targetId);
           client.clearUsageCache(refreshed.identity);
           logInfo("credential refreshed:", refreshed.identity);
           return { ok: true, credential: refreshed, snapshot: await buildSnapshot({ detail: true, refresh: true }) };
@@ -3405,6 +4543,10 @@ function apply(ctx, initialConfig) {
           const saved = store.set(input, { source: "manual" });
           client.clearUsageCache(saved.identity);
           try {
+            await backfillIdentity(saved.identity);
+          } catch {
+          }
+          try {
             await client.refreshModels(true);
             adapter.setModels(client.models);
           } catch {
@@ -3419,8 +4561,8 @@ function apply(ctx, initialConfig) {
           const port = Number(body.port) > 0 ? Number(body.port) : 43123;
           const pkce = generatePkcePair();
           const dpopKeyPair = generateDpopKeyPair();
-          const ticketId = randomBytes2(32).toString("hex");
-          const state = randomBytes2(12).toString("hex");
+          const ticketId = randomBytes3(32).toString("hex");
+          const state = randomBytes3(12).toString("hex");
           pendingOAuth.set(state, { pkce, dpopKeyPair, ticketId, port, createdAt: Date.now() });
           const authorizeUrl = buildAuthorizeUrl({
             codeChallenge: pkce.codeChallenge,
@@ -3460,7 +4602,7 @@ function apply(ctx, initialConfig) {
           const cookies = parseCookieExport(body.cookies ?? body.raw ?? body.text ?? body);
           const pkce = generatePkcePair();
           const dpopKeyPair = generateDpopKeyPair();
-          const ticketId = randomBytes2(32).toString("hex");
+          const ticketId = randomBytes3(32).toString("hex");
           const port = Number(body.port) > 0 ? Number(body.port) : 43123;
           const authorized = await authorizeWithCookies({
             cookies,
@@ -3497,6 +4639,10 @@ function apply(ctx, initialConfig) {
           const body = await readBody(req);
           const saved = store.importDesktopAuth(body.key);
           client.clearUsageCache(saved.identity);
+          try {
+            await backfillIdentity(saved.identity);
+          } catch {
+          }
           try {
             await client.refreshModels(true);
             adapter.setModels(client.models);
@@ -3591,7 +4737,11 @@ function apply(ctx, initialConfig) {
           }
           return { ok: true, results, snapshot: await buildSnapshot() };
         })],
-        [ROUTE_PREFIX + "/usage", jsonHandler(() => client.usage({ force: true }))],
+        [ROUTE_PREFIX + "/usage", jsonHandler(async () => {
+          const result = await client.usageForAllAccounts(true);
+          return { credits: result.activeCredits, summary: result.summary, error: result.activeError };
+        })],
+        [ROUTE_PREFIX + "/usage/ledger", jsonHandler(() => usageLedger.summary())],
         [ROUTE_PREFIX + "/welfare", jsonHandler(async (req) => {
           if (req.method === "GET") {
             const campaigns = await client.welfareCampaigns();
@@ -3611,7 +4761,27 @@ function apply(ctx, initialConfig) {
           const outcome = await client.claim(targetId);
           client.clearUsageCache();
           logInfo("welfare claim outcome:", outcome);
-          return { ok: outcome === "Confirmed", outcome, snapshot: await buildSnapshot({ detail: true, refresh: true }) };
+          return { ok: ["Confirmed", "AlreadyClaimed"].includes(outcome), outcome, snapshot: await buildSnapshot({ detail: true, refresh: true }) };
+        })],
+        [ROUTE_PREFIX + "/welfare/claim-all", jsonHandler(async () => {
+          const list = await client.welfareCampaigns(true);
+          const targets = list.filter((item) => item.claimable);
+          if (targets.length === 0) {
+            return { ok: true, attempted: 0, outcomes: [], snapshot: await buildSnapshot({ detail: true }) };
+          }
+          const outcomes = [];
+          for (const item of targets) {
+            const outcome = await client.claim(item.id);
+            outcomes.push({ campaignId: item.id, title: item.title, outcome });
+            if (outcome === "Confirmed") client.clearUsageCache();
+          }
+          logInfo("welfare claim-all:", outcomes.map((o) => o.outcome).join(","));
+          return { ok: true, attempted: targets.length, outcomes, snapshot: await buildSnapshot({ detail: true, refresh: true }) };
+        })],
+        [ROUTE_PREFIX + "/keeper/toggle", jsonHandler(async (req) => {
+          const body = await readBody(req);
+          const keeper = await setKeepAlive(Boolean(body.enabled));
+          return { ok: true, keeper, snapshot: await buildSnapshot({ detail: true }) };
         })],
         [ROUTE_PREFIX + "/capabilities/save", jsonHandler(async (req) => {
           const body = await readBody(req);
@@ -3625,8 +4795,13 @@ function apply(ctx, initialConfig) {
           if (body.iconStyle === "mono" || body.iconStyle === "color") patch.iconStyle = body.iconStyle;
           if (typeof body.stripHarnessIdentity === "boolean") patch.stripHarnessIdentity = body.stripHarnessIdentity;
           if (typeof body.poolFailoverEnabled === "boolean") patch.poolFailoverEnabled = body.poolFailoverEnabled;
-          if (typeof body.baseUrl === "string" && body.baseUrl.trim()) patch.baseUrl = body.baseUrl.trim().replace(/\/$/, "");
-          if (typeof body.apiBase === "string" && body.apiBase.trim()) patch.apiBase = body.apiBase.trim().replace(/\/$/, "");
+          if (typeof body.autoClaim === "boolean") patch.autoClaim = body.autoClaim;
+          if (typeof body.keepAliveDaemon === "boolean") {
+            patch.keepAliveDaemon = body.keepAliveDaemon;
+            pendingKeeperToggle = body.keepAliveDaemon;
+          }
+          if (typeof body.baseUrl === "string" && body.baseUrl.trim()) patch.baseUrl = body.baseUrl.trim().replace(/\$/, "");
+          if (typeof body.apiBase === "string" && body.apiBase.trim()) patch.apiBase = body.apiBase.trim().replace(/\$/, "");
           if (typeof body.sessionOpenCapability === "string") patch.sessionOpenCapability = body.sessionOpenCapability.trim();
           if (typeof body.sessionCloseCapability === "string") patch.sessionCloseCapability = body.sessionCloseCapability.trim();
           if (typeof body.credentialRefreshCapability === "string") patch.credentialRefreshCapability = body.credentialRefreshCapability.trim();
@@ -3639,6 +4814,12 @@ function apply(ctx, initialConfig) {
             delete globalThis.__codeartsHostCredentialRefresh;
           }
           logInfo("capabilities saved");
+          if (pendingKeeperToggle !== void 0) {
+            const enabled = pendingKeeperToggle;
+            pendingKeeperToggle = void 0;
+            await setKeepAlive(enabled);
+            logInfo("keep-alive daemon " + (enabled ? "enabled" : "disabled") + " via capabilities/save");
+          }
           return buildSnapshot({ detail: true });
         })],
         [ROUTE_PREFIX + "/shim/v1/models", (req, res) => handleLoopbackRequest(req, res, { adapter, bearerToken: readLiveConfig().shimToken || process.env.DSH_CODEARTS_SHIM_TOKEN })],
@@ -3653,9 +4834,12 @@ function apply(ctx, initialConfig) {
     if (disposeWeb !== void 0) disposers.push(() => disposeHandle(disposeWeb));
   }
   refreshCatalogBackground();
+  scheduleKeepAlive();
   ctx.effect?.(() => () => {
     for (const dispose of disposers.splice(0)) disposeHandle(dispose);
     if (globalThis.__codeartsHostCredentialRefresh) delete globalThis.__codeartsHostCredentialRefresh;
+    if (keepAliveTimer) clearTimeout(keepAliveTimer);
+    usageLedger.flush();
   });
   if (typeof ctx.on === "function") {
     ctx.on("loader/volatile-update", () => {
@@ -3673,6 +4857,8 @@ function apply(ctx, initialConfig) {
     ctx.on("dispose", () => {
       for (const dispose of disposers.splice(0)) disposeHandle(dispose);
       if (globalThis.__codeartsHostCredentialRefresh) delete globalThis.__codeartsHostCredentialRefresh;
+      if (keepAliveTimer) clearTimeout(keepAliveTimer);
+      usageLedger.flush();
     });
   }
   return;
@@ -3681,6 +4867,7 @@ export {
   CodeArtsAdapter,
   CodeArtsCredentialStore,
   CodeArtsUpstreamClient,
+  CodeArtsUsageLedger,
   Config,
   REASONING_EFFORTS,
   REASONING_EFFORT_IDS,
@@ -3691,21 +4878,31 @@ export {
   canonicalQueryOf,
   canonicalUriOf,
   createDpopProof,
+  credentialCanRefresh,
   deriveSessionId,
   exchangeAuthorizationCode,
   extractCodeFromCallback,
   generateDpopKeyPair,
   generatePkcePair,
+  hasDpopPrivateKey,
   hostIsLoopback,
   inject,
   name,
   normalizeCookieSession,
   normalizeCredential,
+  normalizeDpopKeyPair,
   normalizeEffortId,
   originIsLoopback,
   parseCookieExport,
+  pidAlive,
+  readKeeperStatus,
   redactCredential,
+  refreshWithDpop,
+  resolveDpopMaterial,
   safeErrorMessage,
   signRequest,
-  tokenToCredential
+  spawnKeeper,
+  stopKeeper,
+  tokenToCredential,
+  withRefreshLock
 };

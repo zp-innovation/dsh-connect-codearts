@@ -2,6 +2,7 @@ import z from '@deepseek-ai/schemastery';
 import { CodeArtsAdapter, handleLoopbackRequest } from './adapter.js';
 import {
   BASE_URL,
+  KEEP_ALIVE_INTERVAL_MS,
   name,
   normalizeEffortId,
   PLUGIN_VERSION,
@@ -12,7 +13,9 @@ import {
   ROUTE_PREFIX,
 } from './constants.js';
 import { logInfo, readFailures, readLogs, recordFailure } from './logger.js';
+import { readKeeperStatus, spawnKeeper, stopKeeper } from './keeper.js';
 import { CodeArtsCredentialStore, displayNameOf, identityOf, parseCookieExport, safeErrorMessage } from './store.js';
+import { CodeArtsUsageLedger } from './usage-ledger.js';
 import { CodeArtsUpstreamClient } from './upstream.js';
 import {
   authorizeWithCookies,
@@ -36,6 +39,8 @@ export const Config = z.object({
   iconStyle: z.string().default('color').description('Plugin icon style: color or mono').volatile(),
   stripHarnessIdentity: z.boolean().default(true).description('Avoid sending foreign agent identities to CodeArts').volatile(),
   poolFailoverEnabled: z.boolean().default(false).description('Try fallback saved accounts if active account stream fails').volatile(),
+  autoClaim: z.boolean().default(false).description('Automatically claim available welfare campaigns in the background').volatile(),
+  keepAliveDaemon: z.boolean().default(false).description('Run a detached keeper process that renews refresh_token while DSH is closed').volatile(),
   sessionOpenCapability: z.string().default('').description('Optional host capability name used to open a CodeArts session').volatile(),
   sessionCloseCapability: z.string().default('').description('Optional host capability name used to close a CodeArts session').volatile(),
   credentialRefreshCapability: z.string().default('').description('Optional host capability name used to refresh CodeArts credentials').volatile(),
@@ -117,8 +122,10 @@ function capabilitiesFromConfig(cfg) {
     iconStyle: cfg.iconStyle === 'mono' ? 'mono' : 'color',
     stripHarnessIdentity: cfg.stripHarnessIdentity !== false,
     poolFailoverEnabled: cfg.poolFailoverEnabled === true,
-    baseUrl: String(cfg.baseUrl || BASE_URL).replace(/\/$/, ''),
-    apiBase: String(cfg.apiBase || RESOURCE_URL).replace(/\/$/, ''),
+    autoClaim: cfg.autoClaim === true,
+    keepAliveDaemon: cfg.keepAliveDaemon === true,
+    baseUrl: String(cfg.baseUrl || BASE_URL).replace(/\$/, ''),
+    apiBase: String(cfg.apiBase || RESOURCE_URL).replace(/\$/, ''),
     sessionOpenCapability: String(cfg.sessionOpenCapability || ''),
     sessionCloseCapability: String(cfg.sessionCloseCapability || ''),
     credentialRefreshCapability: String(cfg.credentialRefreshCapability || ''),
@@ -160,6 +167,7 @@ export function apply(ctx, initialConfig) {
   const settingsNs = settingsNamespaceOf(ctx);
   const store = new CodeArtsCredentialStore();
   const probeStore = new Map();
+  const usageLedger = new CodeArtsUsageLedger();
 
   const getSettings = () => {
     try {
@@ -238,8 +246,14 @@ export function apply(ctx, initialConfig) {
   const adapter = new CodeArtsAdapter(client, {
     stripHarnessIdentity: config.stripHarnessIdentity,
     getPreferences,
+    usageLedger,
   });
   const disposers = [];
+
+  const refreshModelDiscovery = () => {
+    try { ctx.llm?.refreshModelDiscovery?.(settingsNs); } catch {}
+    try { ctx.emit?.('llm/models-updated', { provider: PROVIDER }); } catch {}
+  };
 
   const refreshCatalogBackground = () => {
     if (!store.get()) return;
@@ -251,11 +265,6 @@ export function apply(ctx, initialConfig) {
       .catch(error => {
         recordFailure(error);
       });
-  };
-
-  const refreshModelDiscovery = () => {
-    try { ctx.llm?.refreshModelDiscovery?.(settingsNs); } catch {}
-    try { ctx.emit?.('llm/models-updated', { provider: PROVIDER }); } catch {}
   };
 
   const disposeHandle = handle => {
@@ -296,8 +305,6 @@ export function apply(ctx, initialConfig) {
         await client.listModels();
       }
       const decorated = await adapter.listModels();
-      // LlmDiscoveredModel 只认 id/name/contextWindow/maxTokens/inputModalities/badge；
-      // 档位菜单走 resolveModel 的 reasoning，这里重复声明只会被丢弃。
       return decorated.map(model => ({
         id: model.id,
         name: model.name,
@@ -309,6 +316,15 @@ export function apply(ctx, initialConfig) {
     });
   }
   disposers.push(() => disposeHandle(discoveryHandle));
+
+  const backfillIdentity = async (credentialOrId) => {
+    try {
+      const acc = typeof credentialOrId === 'string' ? store.findAccount(credentialOrId) : credentialOrId;
+      if (!acc?.accessKeyId || !acc?.secretAccessKey) return;
+      const info = await client.fetchCurrentUser(acc);
+      if (info) store.updateAccountIdentity(acc.id || identityOf(acc), info);
+    } catch {}
+  };
 
   const saveOAuthCredential = async (tokenFields, pkce, dpopKeyPair, extra = {}) => {
     const saved = store.set({
@@ -322,17 +338,80 @@ export function apply(ctx, initialConfig) {
       source: 'oauth-web',
     }, { source: 'oauth-web' });
     client.clearUsageCache();
+    try { await backfillIdentity(saved.identity); } catch {}
     try { await client.refreshModels(true); adapter.setModels(client.models); } catch {}
     refreshModelDiscovery();
     logInfo('oauth credential saved:', saved.identity);
     return saved;
   };
 
+  // ---- 保活与自动领取 ----
+  let keepAliveTimer;
+  let keepAliveRunning = false;
+
+  const runAutoClaimSweep = async () => {
+    const live = readLiveConfig();
+    if (live.autoClaim !== true) return;
+    const summary = client.welfareLedgerSummary();
+    const now = Date.now();
+    if (summary.todayAttempts >= summary.maxAttempts) return;
+    if (summary.nextEligibleAtMs && now < summary.nextEligibleAtMs) return;
+    const campaigns = await client.welfareCampaigns(true);
+    const target = campaigns.find(item => item.claimable);
+    if (!target) return;
+    const outcome = await client.claim(target.id);
+    logInfo('auto claim outcome:', target.campaignId, outcome);
+    if (outcome === 'Confirmed') client.clearUsageCache();
+  };
+
+  const keepAliveLoop = async () => {
+    if (keepAliveRunning) return;
+    keepAliveRunning = true;
+    try {
+      const live = readLiveConfig();
+      if (!store.get()) return;
+      const keeper = readKeeperStatus(live.keepAliveDaemon === true);
+      const results = await store.reviveAndMaintainAll({ skipStsRefresh: keeper.alive });
+      const failed = results.filter(r => !r.ok);
+      if (failed.length) recordFailure('keepalive: ' + failed.map(r => (r.id || '') + ' ' + (r.error || '')).join(' | ').slice(0, 400));
+      const refreshed = results.filter(r => r.ok && r.action === 'refreshed');
+      if (refreshed.length) logInfo('keepalive refreshed accounts:', refreshed.map(r => r.id).join(','));
+      try { await runAutoClaimSweep(); } catch (error) { recordFailure(error); }
+    } catch (error) {
+      recordFailure(error);
+    } finally {
+      keepAliveRunning = false;
+    }
+  };
+
+  const scheduleKeepAlive = () => {
+    if (keepAliveTimer) return;
+    keepAliveTimer = setTimeout(() => {
+      keepAliveTimer = undefined;
+      void keepAliveLoop().finally(() => scheduleKeepAlive());
+    }, KEEP_ALIVE_INTERVAL_MS);
+    keepAliveTimer.unref?.();
+  };
+
+  const setKeepAlive = async (enabled) => {
+    await writeConfigPatch({ keepAliveDaemon: Boolean(enabled) });
+    if (enabled) {
+      const outcome = spawnKeeper();
+      if (!outcome.ok) recordFailure('keeper spawn failed: ' + (outcome.reason || 'unknown'));
+      else logInfo('keeper spawned pid:', outcome.pid);
+    } else {
+      stopKeeper();
+      logInfo('keeper stopped');
+    }
+    scheduleKeepAlive();
+    return readKeeperStatus(enabled);
+  };
+
   let detailInflight = null;
   const runDetailFetch = force => {
     if (detailInflight) return detailInflight;
     detailInflight = Promise.allSettled([
-      client.usage({ force }),
+      client.usageForAllAccounts(force),
       client.listModels(force).then(list => {
         adapter.setModels(client.models);
         return list;
@@ -341,6 +420,8 @@ export function apply(ctx, initialConfig) {
     ]).finally(() => { detailInflight = null; });
     return detailInflight;
   };
+
+  let pendingKeeperToggle;
 
   const buildSnapshot = async (options = {}) => {
     const startedAtMs = Date.now();
@@ -351,14 +432,48 @@ export function apply(ctx, initialConfig) {
 
     let credits;
     let creditsError;
+    let creditsSummary;
     let campaigns = [];
     let campaignsError;
 
     if (active) {
+      // 轻量路径：只读缓存汇总，不出网。
+      let totalAvailable = 0;
+      let loadedCount = 0;
+      let totalQuota = 0;
+      let totalUsed = 0;
+      let totalExpiring7d = 0;
+      let nearestExpireAtMs;
+      for (const acc of store.accounts) {
+        const cached = client.getCachedUsage(acc.id || identityOf(acc))?.credits;
+        if (!cached) continue;
+        loadedCount += 1;
+        totalAvailable += Number(cached.available) || 0;
+        if (Number.isFinite(cached.totalCredit)) totalQuota += Number(cached.totalCredit) || 0;
+        if (Number.isFinite(cached.usedCredit)) totalUsed += Number(cached.usedCredit) || 0;
+        totalExpiring7d += Number(cached.expiring7dAmount) || 0;
+        const candidate = Number(cached.nearestExpireAt);
+        if (Number.isFinite(candidate) && candidate > 0 && (nearestExpireAtMs === undefined || candidate < nearestExpireAtMs)) {
+          nearestExpireAtMs = candidate;
+        }
+      }
+      if (loadedCount > 0) {
+        creditsSummary = {
+          totalAvailable,
+          totalQuota,
+          totalUsed,
+          totalExpiring7d,
+          ...(nearestExpireAtMs !== undefined ? { nearestExpireAt: nearestExpireAtMs } : { nearestExpireAt: null }),
+          accountCount: store.accounts.length,
+          loadedCount,
+        };
+      }
       if (options.detail || options.refresh) {
         const [usageResult, modelsResult, welfareResult] = await runDetailFetch(Boolean(options.refresh));
         if (usageResult.status === 'fulfilled') {
-          credits = usageResult.value;
+          credits = usageResult.value.activeCredits;
+          creditsError = usageResult.value.activeError;
+          creditsSummary = usageResult.value.summary;
         } else {
           creditsError = safeErrorMessage(usageResult.reason);
           recordFailure(creditsError);
@@ -416,6 +531,9 @@ export function apply(ctx, initialConfig) {
       desktopCandidates: store.discoverDesktopCandidates(),
       ...(credits ? { credits } : {}),
       ...(creditsError ? { creditsError } : {}),
+      ...(creditsSummary ? { creditsSummary } : {}),
+      ...(options.detail ? { usageLedger: usageLedger.summary() } : {}),
+      keeper: readKeeperStatus(live.keepAliveDaemon === true),
       models,
       visibleModelIds,
       visibleModelsExplicit,
@@ -496,8 +614,10 @@ export function apply(ctx, initialConfig) {
           logInfo('credential saved:', saved.identity);
           return saved;
         })],
-        [ROUTE_PREFIX + '/credential/refresh', jsonHandler(async () => {
-          const refreshed = await store.refresh();
+        [ROUTE_PREFIX + '/credential/refresh', jsonHandler(async req => {
+          const body = await readBody(req).catch(() => ({}));
+          const targetId = String(body.accountId || '') || undefined;
+          const refreshed = await store.refresh(targetId);
           client.clearUsageCache(refreshed.identity);
           logInfo('credential refreshed:', refreshed.identity);
           return { ok: true, credential: refreshed, snapshot: await buildSnapshot({ detail: true, refresh: true }) };
@@ -515,6 +635,7 @@ export function apply(ctx, initialConfig) {
           }
           const saved = store.set(input, { source: 'manual' });
           client.clearUsageCache(saved.identity);
+          try { await backfillIdentity(saved.identity); } catch {}
           try { await client.refreshModels(true); adapter.setModels(client.models); } catch {}
           refreshModelDiscovery();
           logInfo('account imported:', saved.identity);
@@ -604,6 +725,7 @@ export function apply(ctx, initialConfig) {
           const body = await readBody(req);
           const saved = store.importDesktopAuth(body.key);
           client.clearUsageCache(saved.identity);
+          try { await backfillIdentity(saved.identity); } catch {}
           try { await client.refreshModels(true); adapter.setModels(client.models); } catch {}
           refreshModelDiscovery();
           logInfo('desktop account imported:', saved.identity);
@@ -698,7 +820,11 @@ export function apply(ctx, initialConfig) {
           }
           return { ok: true, results, snapshot: await buildSnapshot() };
         })],
-        [ROUTE_PREFIX + '/usage', jsonHandler(() => client.usage({ force: true }))],
+        [ROUTE_PREFIX + '/usage', jsonHandler(async () => {
+          const result = await client.usageForAllAccounts(true);
+          return { credits: result.activeCredits, summary: result.summary, error: result.activeError };
+        })],
+        [ROUTE_PREFIX + '/usage/ledger', jsonHandler(() => usageLedger.summary())],
         [ROUTE_PREFIX + '/welfare', jsonHandler(async req => {
           if (req.method === 'GET') {
             const campaigns = await client.welfareCampaigns();
@@ -718,7 +844,27 @@ export function apply(ctx, initialConfig) {
           const outcome = await client.claim(targetId);
           client.clearUsageCache();
           logInfo('welfare claim outcome:', outcome);
-          return { ok: outcome === 'Confirmed', outcome, snapshot: await buildSnapshot({ detail: true, refresh: true }) };
+          return { ok: ['Confirmed', 'AlreadyClaimed'].includes(outcome), outcome, snapshot: await buildSnapshot({ detail: true, refresh: true }) };
+        })],
+        [ROUTE_PREFIX + '/welfare/claim-all', jsonHandler(async () => {
+          const list = await client.welfareCampaigns(true);
+          const targets = list.filter(item => item.claimable);
+          if (targets.length === 0) {
+            return { ok: true, attempted: 0, outcomes: [], snapshot: await buildSnapshot({ detail: true }) };
+          }
+          const outcomes = [];
+          for (const item of targets) {
+            const outcome = await client.claim(item.id);
+            outcomes.push({ campaignId: item.id, title: item.title, outcome });
+            if (outcome === 'Confirmed') client.clearUsageCache();
+          }
+          logInfo('welfare claim-all:', outcomes.map(o => o.outcome).join(','));
+          return { ok: true, attempted: targets.length, outcomes, snapshot: await buildSnapshot({ detail: true, refresh: true }) };
+        })],
+        [ROUTE_PREFIX + '/keeper/toggle', jsonHandler(async req => {
+          const body = await readBody(req);
+          const keeper = await setKeepAlive(Boolean(body.enabled));
+          return { ok: true, keeper, snapshot: await buildSnapshot({ detail: true }) };
         })],
         [ROUTE_PREFIX + '/capabilities/save', jsonHandler(async req => {
           const body = await readBody(req);
@@ -732,8 +878,13 @@ export function apply(ctx, initialConfig) {
           if (body.iconStyle === 'mono' || body.iconStyle === 'color') patch.iconStyle = body.iconStyle;
           if (typeof body.stripHarnessIdentity === 'boolean') patch.stripHarnessIdentity = body.stripHarnessIdentity;
           if (typeof body.poolFailoverEnabled === 'boolean') patch.poolFailoverEnabled = body.poolFailoverEnabled;
-          if (typeof body.baseUrl === 'string' && body.baseUrl.trim()) patch.baseUrl = body.baseUrl.trim().replace(/\/$/, '');
-          if (typeof body.apiBase === 'string' && body.apiBase.trim()) patch.apiBase = body.apiBase.trim().replace(/\/$/, '');
+          if (typeof body.autoClaim === 'boolean') patch.autoClaim = body.autoClaim;
+          if (typeof body.keepAliveDaemon === 'boolean') {
+            patch.keepAliveDaemon = body.keepAliveDaemon;
+            pendingKeeperToggle = body.keepAliveDaemon;
+          }
+          if (typeof body.baseUrl === 'string' && body.baseUrl.trim()) patch.baseUrl = body.baseUrl.trim().replace(/\$/, '');
+          if (typeof body.apiBase === 'string' && body.apiBase.trim()) patch.apiBase = body.apiBase.trim().replace(/\$/, '');
           if (typeof body.sessionOpenCapability === 'string') patch.sessionOpenCapability = body.sessionOpenCapability.trim();
           if (typeof body.sessionCloseCapability === 'string') patch.sessionCloseCapability = body.sessionCloseCapability.trim();
           if (typeof body.credentialRefreshCapability === 'string') patch.credentialRefreshCapability = body.credentialRefreshCapability.trim();
@@ -747,6 +898,12 @@ export function apply(ctx, initialConfig) {
             delete globalThis.__codeartsHostCredentialRefresh;
           }
           logInfo('capabilities saved');
+          if (pendingKeeperToggle !== undefined) {
+            const enabled = pendingKeeperToggle;
+            pendingKeeperToggle = undefined;
+            await setKeepAlive(enabled);
+            logInfo('keep-alive daemon ' + (enabled ? 'enabled' : 'disabled') + ' via capabilities/save');
+          }
           return buildSnapshot({ detail: true });
         })],
         [ROUTE_PREFIX + '/shim/v1/models', (req, res) => handleLoopbackRequest(req, res, { adapter, bearerToken: readLiveConfig().shimToken || process.env.DSH_CODEARTS_SHIM_TOKEN })],
@@ -762,10 +919,13 @@ export function apply(ctx, initialConfig) {
   }
 
   refreshCatalogBackground();
+  scheduleKeepAlive();
 
   ctx.effect?.(() => () => {
     for (const dispose of disposers.splice(0)) disposeHandle(dispose);
     if (globalThis.__codeartsHostCredentialRefresh) delete globalThis.__codeartsHostCredentialRefresh;
+    if (keepAliveTimer) clearTimeout(keepAliveTimer);
+    usageLedger.flush();
   });
 
   if (typeof ctx.on === 'function') {
@@ -783,6 +943,8 @@ export function apply(ctx, initialConfig) {
     ctx.on('dispose', () => {
       for (const dispose of disposers.splice(0)) disposeHandle(dispose);
       if (globalThis.__codeartsHostCredentialRefresh) delete globalThis.__codeartsHostCredentialRefresh;
+      if (keepAliveTimer) clearTimeout(keepAliveTimer);
+      usageLedger.flush();
     });
   }
 
@@ -792,7 +954,22 @@ export function apply(ctx, initialConfig) {
 export { buildUpstreamPayload, CodeArtsAdapter, deriveSessionId, hostIsLoopback, originIsLoopback } from './adapter.js';
 export { normalizeEffortId, REASONING_EFFORTS, REASONING_EFFORT_IDS, REASONING_EFFORT_LABELS } from './constants.js';
 export { canonicalQueryOf, canonicalUriOf, signRequest } from './signing.js';
-export { CodeArtsCredentialStore, normalizeCredential, normalizeCookieSession, parseCookieExport, redactCredential, safeErrorMessage } from './store.js';
+export { CodeArtsCredentialStore, credentialCanRefresh, normalizeCredential, normalizeCookieSession, parseCookieExport, redactCredential, safeErrorMessage } from './store.js';
 export { CodeArtsUpstreamClient } from './upstream.js';
+export { CodeArtsUsageLedger } from './usage-ledger.js';
+export { pidAlive, withRefreshLock } from './refresh-lock.js';
+export { readKeeperStatus, spawnKeeper, stopKeeper } from './keeper.js';
 
-export { buildAuthorizeUrl, createDpopProof, exchangeAuthorizationCode, extractCodeFromCallback, generateDpopKeyPair, generatePkcePair, tokenToCredential } from './oauth.js';
+export {
+  buildAuthorizeUrl,
+  createDpopProof,
+  exchangeAuthorizationCode,
+  extractCodeFromCallback,
+  generateDpopKeyPair,
+  generatePkcePair,
+  hasDpopPrivateKey,
+  normalizeDpopKeyPair,
+  refreshWithDpop,
+  resolveDpopMaterial,
+  tokenToCredential,
+} from './oauth.js';

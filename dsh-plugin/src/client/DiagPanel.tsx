@@ -58,6 +58,53 @@ export function DiagPanel(props: { snapshot: CodeArtsSnapshot }) {
           <span>{snapshot.visibleModelIds.length} / {snapshot.models.length}</span>
         </div>
         <div className="dsm-codearts-diag-row">
+          <span className="dsm-codearts-diag-label">续期守护进程</span>
+          <span>
+            {snapshot.keeper
+              ? (snapshot.keeper.enabled
+                ? (snapshot.keeper.alive
+                  ? '运行中 (pid ' + (snapshot.keeper.pid ?? '?') + ')' + (snapshot.keeper.lastBeatAt ? ' · 心跳 ' + new Date(snapshot.keeper.lastBeatAt).toLocaleTimeString() : '')
+                  : '已启用但未运行' + (snapshot.keeper.error ? ' · ' + snapshot.keeper.error : ''))
+                : '未启用（宿主内 15 分钟巡检兜底）')
+              : '未知'}
+          </span>
+        </div>
+        <div className="dsm-codearts-diag-row">
+          <span className="dsm-codearts-diag-label">最近一次续期（当前账号）</span>
+          <span className="dsm-codearts-diag-mono">
+            {active
+              ? (active.lastRefreshAt
+                ? new Date(active.lastRefreshAt).toLocaleString() + (active.lastRefreshError ? ' · 上次错误：' + active.lastRefreshError : ' · 成功')
+                : (active.lastRefreshError ? '从未成功 · ' + active.lastRefreshError : '暂无记录'))
+              : '未登录'}
+            {active?.refreshCooldownUntil && active.refreshCooldownUntil > Date.now()
+              ? ' · 冷却至 ' + new Date(active.refreshCooldownUntil).toLocaleTimeString()
+              : ''}
+            {typeof active?.usedStreak === 'number' && active.usedStreak > 0 ? ' · token-used 连击 ' + active.usedStreak : ''}
+          </span>
+        </div>
+        {snapshot.usageLedger ? (
+          <>
+            <div className="dsm-codearts-diag-row">
+              <span className="dsm-codearts-diag-label">今日调用（30 天台账）</span>
+              <span className="dsm-codearts-diag-mono">
+                {snapshot.usageLedger.today.requests} 次 · tokens {snapshot.usageLedger.today.totalTokens.toLocaleString()}
+                （缓存 {snapshot.usageLedger.today.cachedTokens.toLocaleString()} · 推理 {snapshot.usageLedger.today.reasoningTokens.toLocaleString()}）
+                · 命中率 {Math.round((snapshot.usageLedger.today.cacheHitRate || 0) * 100)}%
+              </span>
+            </div>
+            <div className="dsm-codearts-diag-row">
+              <span className="dsm-codearts-diag-label">30 天累计</span>
+              <span className="dsm-codearts-diag-mono">
+                {snapshot.usageLedger.total30d.requests} 次（失败 {snapshot.usageLedger.total30d.errors}）· tokens {snapshot.usageLedger.total30d.totalTokens.toLocaleString()}
+                {snapshot.usageLedger.byModel.length > 0
+                  ? ' · 最常用：' + snapshot.usageLedger.byModel[0].model + ' (' + snapshot.usageLedger.byModel[0].requests + ')'
+                  : ''}
+              </span>
+            </div>
+          </>
+        ) : null}
+        <div className="dsm-codearts-diag-row">
           <span className="dsm-codearts-diag-label">最近失败记录</span>
           <span className="dsm-codearts-diag-mono">
             {snapshot.recentFailures.length > 0 ? snapshot.recentFailures.join(' | ') : '无异常'}

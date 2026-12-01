@@ -138,7 +138,11 @@ function ComposerCredits(props: { position: 'composer' | 'dock'; onOpenSettings?
   if (snap && snap.capabilities.composerDockPosition !== position) return null;
 
   const total = snap?.credits?.available;
-  const valueText = typeof total === 'number' && total > 0 ? total.toLocaleString() : '—';
+  const summary = snap?.creditsSummary;
+  // 多账号池：优先展示全部账号合计读数；单账号与原逻辑一致。
+  const multi = summary && summary.loadedCount > 1 ? summary.totalAvailable : undefined;
+  const shown = multi ?? total;
+  const valueText = typeof shown === 'number' && shown > 0 ? shown.toLocaleString() : '—';
 
   const switchTo = async (id: string) => {
     setBusy(true);

@@ -50,6 +50,13 @@ var MAX_CATALOG_BYTES = 16 * 1024 * 1024;
 var CATALOG_TTL_MS = 5 * 60 * 1e3;
 var CREDIT_CACHE_TTL_MS = 10 * 60 * 1e3;
 var WELFARE_CACHE_TTL_MS = 5 * 60 * 1e3;
+var REFRESH_SKEW_MS = 30 * 60 * 1e3;
+var KEEP_ALIVE_INTERVAL_MS = 15 * 60 * 1e3;
+var KEEPER_INTERVAL_MS = 20 * 60 * 1e3;
+var REFRESH_TRANSIENT_COOLDOWN_MS = 60 * 1e3;
+var REFRESH_LOCK_STALE_MS = 90 * 1e3;
+var DESKTOP_SYNC_TTL_MS = 10 * 1e3;
+var USAGE_LEDGER_RETENTION_MS = 30 * 24 * 60 * 60 * 1e3;
 var WELFARE_DAY_OFFSET_MS = 8 * 60 * 60 * 1e3;
 var WELFARE_MIN_GAP_MS = 10 * 60 * 1e3;
 var OAUTH_STATE_TTL_MS = 10 * 60 * 1e3;
@@ -105,6 +112,82 @@ function AccountPanel(props) {
   const activeAccount = snapshot.accounts.find((a) => a.current) ?? snapshot.accounts[0];
   const credits = snapshot.credits;
   const campaigns = snapshot.welfare?.campaigns ?? [];
+  const summary = snapshot.creditsSummary;
+  const keeper = snapshot.keeper;
+  (0, import_react.useEffect)(() => {
+    if (!keeper?.alive && keeper?.enabled && !keeper?.error) {
+      apiFetch2("/keeper/toggle", {
+        method: "POST",
+        body: JSON.stringify({ enabled: true })
+      }).then((snap) => onUpdate(snap)).catch(() => {
+      });
+    }
+  }, [keeper?.enabled, keeper?.alive]);
+  const claimAll = async () => {
+    await runAction("claimAll", async () => {
+      const res = await apiFetch2("/welfare/claim-all", {
+        method: "POST",
+        body: JSON.stringify({})
+      });
+      onUpdate(res.snapshot);
+      const ok = (res.outcomes || []).filter((o) => o.outcome === "Confirmed" || o.outcome === "AlreadyClaimed").length;
+      return "\u6279\u91CF\u9886\u53D6\u5B8C\u6210\uFF1A" + ok + "/" + (res.outcomes || []).length + " \u6210\u529F";
+    });
+  };
+  const summaryCard = summary && summary.accountCount > 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-pool-card", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-pool-card-head", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsm-codearts-pool-card-name", children: [
+        "\u5168\u90E8\u8D26\u53F7\u5408\u8BA1\uFF08",
+        summary.loadedCount,
+        "/",
+        summary.accountCount,
+        " \u5DF2\u52A0\u8F7D\uFF09"
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsm-codearts-pool-card-val", children: summary.totalAvailable.toLocaleString() })
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-row", style: { gap: 6 }, children: [
+      summary.totalQuota > 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsm-codearts-badge dsm-codearts-badge-gray", children: [
+        "\u989D\u5EA6 ",
+        summary.totalUsed.toLocaleString(),
+        " / ",
+        summary.totalQuota.toLocaleString()
+      ] }) : null,
+      summary.totalExpiring7d > 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsm-codearts-badge dsm-codearts-badge-amber", children: [
+        "7 \u5929\u5185\u5230\u671F ",
+        summary.totalExpiring7d.toLocaleString()
+      ] }) : null,
+      summary.nearestExpireAt ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsm-codearts-badge dsm-codearts-badge-gray", children: [
+        "\u6700\u8FD1\u5230\u671F ",
+        formatExpire(summary.nearestExpireAt)
+      ] }) : null
+    ] })
+  ] }) : null;
+  const keeperRow = keeper ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-row", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsm-codearts-sub", children: "\u7EED\u671F\u5B88\u62A4\uFF1A" }),
+    keeper.enabled ? keeper.alive ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsm-codearts-badge dsm-codearts-badge-green", children: [
+      "\u8FD0\u884C\u4E2D",
+      keeper.pid ? " (pid " + keeper.pid + ")" : "",
+      keeper.lastBeatAt ? " \xB7 \u5FC3\u8DF3 " + formatExpire(keeper.lastBeatAt) : ""
+    ] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsm-codearts-badge dsm-codearts-badge-amber", children: "\u5DF2\u542F\u7528\uFF0C\u8FDB\u7A0B\u672A\u5728\u8FD0\u884C" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsm-codearts-badge dsm-codearts-badge-gray", children: "\u672A\u542F\u7528\uFF08\u4EC5\u5BBF\u4E3B\u8FD0\u884C\u65F6\u5DE1\u68C0\uFF09" }),
+    keeper.error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsm-codearts-badge dsm-codearts-badge-red", children: keeper.error }) : null,
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+      "button",
+      {
+        type: "button",
+        className: "dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm",
+        disabled: !!busy,
+        onClick: () => runAction("keeperToggle", async () => {
+          const res = await apiFetch2("/keeper/toggle", {
+            method: "POST",
+            body: JSON.stringify({ enabled: !(keeper.enabled === true) })
+          });
+          onUpdate(res.snapshot);
+          return "\u5B88\u62A4\u8FDB\u7A0B\u5DF2" + (keeper.enabled ? "\u505C\u6B62" : "\u542F\u52A8");
+        }),
+        children: keeper.enabled ? "\u505C\u6B62\u5B88\u62A4" : "\u542F\u52A8\u5B88\u62A4"
+      }
+    )
+  ] }) : null;
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-panel-stack", children: [
     err ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsm-codearts-error", role: "alert", children: err }) : null,
     notice ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsm-codearts-ok-banner", children: notice }) : null,
@@ -126,6 +209,8 @@ function AccountPanel(props) {
           }
         )
       ] }),
+      summaryCard,
+      keeperRow,
       credits ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-credits-hero", children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsm-codearts-credits-num", children: credits.available.toLocaleString() }),
@@ -141,8 +226,31 @@ function AccountPanel(props) {
           credits.planName ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsm-codearts-badge dsm-codearts-badge-blue", children: [
             "\u5957\u9910 ",
             credits.planName
-          ] }) : null
+          ] }) : null,
+          credits.planStatus && credits.planStatus !== "active" && credits.planStatus !== "unknown" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsm-codearts-badge " + (credits.planStatus === "frozen" ? "dsm-codearts-badge-amber" : "dsm-codearts-badge-red"), children: credits.planStatus === "frozen" ? "\u5957\u9910\u5DF2\u51BB\u7ED3" : "\u5957\u9910\u5DF2\u5931\u6548" }) : null
         ] }),
+        Number.isFinite(credits.usagePercent) && credits.usagePercent != null ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-pool-card", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-pool-card-head", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsm-codearts-pool-card-name", children: "\u5957\u9910\u7528\u91CF" }),
+            /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsm-codearts-pool-card-val", children: [
+              (credits.usedCredit ?? 0).toLocaleString(),
+              " / ",
+              (credits.totalCredit ?? 0).toLocaleString(),
+              "\uFF08",
+              Math.round(credits.usagePercent),
+              "%\uFF09"
+            ] })
+          ] }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { style: { height: 6, borderRadius: 3, background: "rgba(128,128,128,0.25)", overflow: "hidden" }, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { style: {
+            height: "100%",
+            width: Math.max(0, Math.min(100, credits.usagePercent)) + "%",
+            background: credits.usagePercent >= 90 ? "#e5484d" : credits.usagePercent >= 70 ? "#f5a623" : "#30a46c"
+          } }) }),
+          credits.resetDate ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsm-codearts-pool-card-sub", children: [
+            "\u91CD\u7F6E\u65E5\uFF1A",
+            credits.resetDate
+          ] }) : null
+        ] }) : null,
         credits.credits.length > 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "dsm-codearts-pool-cards", children: credits.credits.map((row, idx) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-pool-card", children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-pool-card-head", children: [
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsm-codearts-pool-card-name", children: row.name }),
@@ -152,6 +260,11 @@ function AccountPanel(props) {
               row.total > row.remain ? "/ " + row.total.toLocaleString() : row.unit
             ] })
           ] }),
+          row.total > 0 && Number.isFinite(row.percent) ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { style: { height: 4, borderRadius: 2, background: "rgba(128,128,128,0.25)", overflow: "hidden", marginTop: 4 }, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { style: {
+            height: "100%",
+            width: Math.max(0, Math.min(100, row.percent ?? 0)) + "%",
+            background: (row.percent ?? 0) >= 90 ? "#e5484d" : (row.percent ?? 0) >= 70 ? "#f5a623" : "#30a46c"
+          } }) }) : null,
           /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsm-codearts-pool-card-sub", children: [
             "\u5230\u671F\u65F6\u523B\uFF1A",
             formatExpire(row.expireAt),
@@ -261,6 +374,18 @@ function AccountPanel(props) {
                 return "\u798F\u5229\u9886\u53D6\u7ED3\u679C\uFF1A" + res.outcome;
               }),
               children: busy === "welfareClaim" ? "\u9886\u53D6\u4E2D\u2026" : "\u9886\u53D6\u4ECA\u65E5\u798F\u5229"
+            }
+          ),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+            "button",
+            {
+              type: "button",
+              className: "dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm",
+              disabled: !!busy,
+              onClick: () => {
+                void claimAll();
+              },
+              children: busy === "claimAll" ? "\u6279\u91CF\u9886\u53D6\u4E2D\u2026" : "\u4E00\u952E\u9886\u53D6\u5168\u90E8"
             }
           )
         ] })
@@ -653,6 +778,8 @@ function CapabilitiesPanel(props) {
   const [sidebarEnabled, setSidebarEnabled] = (0, import_react2.useState)(caps.sidebarPanelEnabled);
   const [stripHarnessIdentity, setStripHarnessIdentity] = (0, import_react2.useState)(caps.stripHarnessIdentity);
   const [poolFailoverEnabled, setPoolFailoverEnabled] = (0, import_react2.useState)(caps.poolFailoverEnabled);
+  const [autoClaim, setAutoClaim] = (0, import_react2.useState)(caps.autoClaim);
+  const [keepAliveDaemon, setKeepAliveDaemon] = (0, import_react2.useState)(caps.keepAliveDaemon);
   const [baseUrl, setBaseUrl] = (0, import_react2.useState)(caps.baseUrl);
   const [apiBase, setApiBase] = (0, import_react2.useState)(caps.apiBase);
   const [sessionOpenCapability, setSessionOpenCapability] = (0, import_react2.useState)(caps.sessionOpenCapability);
@@ -670,6 +797,8 @@ function CapabilitiesPanel(props) {
     setSidebarEnabled(caps.sidebarPanelEnabled);
     setStripHarnessIdentity(caps.stripHarnessIdentity);
     setPoolFailoverEnabled(caps.poolFailoverEnabled);
+    setAutoClaim(caps.autoClaim);
+    setKeepAliveDaemon(caps.keepAliveDaemon);
     setBaseUrl(caps.baseUrl);
     setApiBase(caps.apiBase);
     setSessionOpenCapability(caps.sessionOpenCapability);
@@ -711,6 +840,8 @@ function CapabilitiesPanel(props) {
           pollIntervalSec: Number(pollIntervalSec) || 300,
           stripHarnessIdentity,
           poolFailoverEnabled,
+          autoClaim,
+          keepAliveDaemon,
           baseUrl,
           apiBase,
           sessionOpenCapability,
@@ -843,6 +974,34 @@ function CapabilitiesPanel(props) {
             /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dsm-codearts-pref-label", children: "\u591A\u8D26\u53F7\u987A\u5E8F\u914D\u7F6E\uFF08\u4E0D\u8DE8\u8D26\u53F7\u590D\u7528\u4F1A\u8BDD ID\uFF09" }),
             /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dsm-codearts-pref-hint", children: "\u6BCF\u4E2A\u8D26\u53F7\u4ECD\u4E25\u683C\u4F7F\u7528\u5BBF\u4E3B\u4E3A\u5176\u72EC\u7ACB\u5F00\u542F\u7684 User-Session-Id\uFF0C\u7EDD\u4E0D\u8DE8\u8D26\u53F7\u5171\u4EAB\u69FD\u4F4D\u3002" })
           ] })
+        ] }),
+        /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("label", { className: "dsm-codearts-pref", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(
+            "input",
+            {
+              type: "checkbox",
+              checked: autoClaim,
+              onChange: (e) => setAutoClaim(e.target.checked)
+            }
+          ),
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("span", { className: "dsm-codearts-pref-copy", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dsm-codearts-pref-label", children: "\u81EA\u52A8\u9886\u53D6\u6BCF\u65E5\u798F\u5229\uFF08autoClaim\uFF09" }),
+            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dsm-codearts-pref-hint", children: "\u4FDD\u6D3B\u5DE1\u68C0\u65F6\u81EA\u52A8\u9886\u53D6\u9996\u4E2A\u53EF\u9886\u798F\u5229\uFF1A\u6BCF\u5929\u6700\u591A 6 \u6B21\u3001\u6700\u5C0F\u95F4\u9694 10 \u5206\u949F\uFF0C\u5E42\u7B49\u952E\u5148\u843D\u76D8\u518D\u56DE\u8BFB\u786E\u8BA4\uFF0C\u4E0D\u5192\u5145\u6210\u529F\u3002" })
+          ] })
+        ] }),
+        /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("label", { className: "dsm-codearts-pref", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(
+            "input",
+            {
+              type: "checkbox",
+              checked: keepAliveDaemon,
+              onChange: (e) => setKeepAliveDaemon(e.target.checked)
+            }
+          ),
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("span", { className: "dsm-codearts-pref-copy", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dsm-codearts-pref-label", children: "\u72EC\u7ACB\u7EED\u671F\u5B88\u62A4\u8FDB\u7A0B\uFF08keepAliveDaemon\uFF09" }),
+            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dsm-codearts-pref-hint", children: "\u5BBF\u4E3B\u9000\u51FA\u540E\u4ECD\u7531\u540E\u53F0\u8FDB\u7A0B\u6BCF 20 \u5206\u949F\u5DE1\u68C0\u5E76\u7EED\u671F\u51ED\u636E\uFF08\u907F\u514D STS \u8FC7\u671F\u540E\u5BF9\u8BDD\u4E2D\u65AD\uFF09\u3002\u5173\u95ED\u5219\u4EC5\u5728\u5BBF\u4E3B\u8FD0\u884C\u65F6\u6BCF 15 \u5206\u949F\u5DE1\u68C0\u3002" })
+          ] })
         ] })
       ] }),
       /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dsm-codearts-field-grid", children: [
@@ -954,6 +1113,46 @@ function DiagPanel(props) {
           snapshot.models.length
         ] })
       ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsm-codearts-diag-row", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsm-codearts-diag-label", children: "\u7EED\u671F\u5B88\u62A4\u8FDB\u7A0B" }),
+        /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { children: snapshot.keeper ? snapshot.keeper.enabled ? snapshot.keeper.alive ? "\u8FD0\u884C\u4E2D (pid " + (snapshot.keeper.pid ?? "?") + ")" + (snapshot.keeper.lastBeatAt ? " \xB7 \u5FC3\u8DF3 " + new Date(snapshot.keeper.lastBeatAt).toLocaleTimeString() : "") : "\u5DF2\u542F\u7528\u4F46\u672A\u8FD0\u884C" + (snapshot.keeper.error ? " \xB7 " + snapshot.keeper.error : "") : "\u672A\u542F\u7528\uFF08\u5BBF\u4E3B\u5185 15 \u5206\u949F\u5DE1\u68C0\u515C\u5E95\uFF09" : "\u672A\u77E5" })
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsm-codearts-diag-row", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsm-codearts-diag-label", children: "\u6700\u8FD1\u4E00\u6B21\u7EED\u671F\uFF08\u5F53\u524D\u8D26\u53F7\uFF09" }),
+        /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("span", { className: "dsm-codearts-diag-mono", children: [
+          active ? active.lastRefreshAt ? new Date(active.lastRefreshAt).toLocaleString() + (active.lastRefreshError ? " \xB7 \u4E0A\u6B21\u9519\u8BEF\uFF1A" + active.lastRefreshError : " \xB7 \u6210\u529F") : active.lastRefreshError ? "\u4ECE\u672A\u6210\u529F \xB7 " + active.lastRefreshError : "\u6682\u65E0\u8BB0\u5F55" : "\u672A\u767B\u5F55",
+          active?.refreshCooldownUntil && active.refreshCooldownUntil > Date.now() ? " \xB7 \u51B7\u5374\u81F3 " + new Date(active.refreshCooldownUntil).toLocaleTimeString() : "",
+          typeof active?.usedStreak === "number" && active.usedStreak > 0 ? " \xB7 token-used \u8FDE\u51FB " + active.usedStreak : ""
+        ] })
+      ] }),
+      snapshot.usageLedger ? /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)(import_jsx_runtime3.Fragment, { children: [
+        /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsm-codearts-diag-row", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsm-codearts-diag-label", children: "\u4ECA\u65E5\u8C03\u7528\uFF0830 \u5929\u53F0\u8D26\uFF09" }),
+          /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("span", { className: "dsm-codearts-diag-mono", children: [
+            snapshot.usageLedger.today.requests,
+            " \u6B21 \xB7 tokens ",
+            snapshot.usageLedger.today.totalTokens.toLocaleString(),
+            "\uFF08\u7F13\u5B58 ",
+            snapshot.usageLedger.today.cachedTokens.toLocaleString(),
+            " \xB7 \u63A8\u7406 ",
+            snapshot.usageLedger.today.reasoningTokens.toLocaleString(),
+            "\uFF09 \xB7 \u547D\u4E2D\u7387 ",
+            Math.round((snapshot.usageLedger.today.cacheHitRate || 0) * 100),
+            "%"
+          ] })
+        ] }),
+        /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsm-codearts-diag-row", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsm-codearts-diag-label", children: "30 \u5929\u7D2F\u8BA1" }),
+          /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("span", { className: "dsm-codearts-diag-mono", children: [
+            snapshot.usageLedger.total30d.requests,
+            " \u6B21\uFF08\u5931\u8D25 ",
+            snapshot.usageLedger.total30d.errors,
+            "\uFF09\xB7 tokens ",
+            snapshot.usageLedger.total30d.totalTokens.toLocaleString(),
+            snapshot.usageLedger.byModel.length > 0 ? " \xB7 \u6700\u5E38\u7528\uFF1A" + snapshot.usageLedger.byModel[0].model + " (" + snapshot.usageLedger.byModel[0].requests + ")" : ""
+          ] })
+        ] })
+      ] }) : null,
       /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsm-codearts-diag-row", children: [
         /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsm-codearts-diag-label", children: "\u6700\u8FD1\u5931\u8D25\u8BB0\u5F55" }),
         /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsm-codearts-diag-mono", children: snapshot.recentFailures.length > 0 ? snapshot.recentFailures.join(" | ") : "\u65E0\u5F02\u5E38" })
@@ -1896,7 +2095,10 @@ function ComposerCredits(props) {
   if (snap?.capabilities.showComposerCredits === false) return null;
   if (snap && snap.capabilities.composerDockPosition !== position) return null;
   const total = snap?.credits?.available;
-  const valueText = typeof total === "number" && total > 0 ? total.toLocaleString() : "\u2014";
+  const summary = snap?.creditsSummary;
+  const multi = summary && summary.loadedCount > 1 ? summary.totalAvailable : void 0;
+  const shown = multi ?? total;
+  const valueText = typeof shown === "number" && shown > 0 ? shown.toLocaleString() : "\u2014";
   const switchTo = async (id) => {
     setBusy(true);
     try {

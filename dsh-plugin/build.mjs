@@ -59,6 +59,18 @@ await esbuild.build({
 });
 await chmod(resolve(here, 'lib/bin.js'), 0o755);
 
+// 守护进程独立入口：spawnKeeper 以 ELECTRON_RUN_AS_NODE=1 拉起 lib/keeper-main.js，
+// 因此它必须完整自包含（内联 store/oauth/signing，不 external 宿主包）。
+await esbuild.build({
+  entryPoints: [resolve(here, 'src/keeper-main.ts')],
+  outfile: resolve(here, 'lib/keeper-main.js'),
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  target: 'node22',
+  sourcemap: false,
+});
+
 const client = await esbuild.build({
   entryPoints: [resolve(here, 'src/client/index.tsx')],
   bundle: true,

@@ -180,6 +180,11 @@ export class CodeArtsAdapter {
     this.client = client;
     this.options = options;
     this.models = [];
+    this.usageLedger = options.usageLedger;
+  }
+
+  recordLedger(entry) {
+    try { this.usageLedger?.record?.(entry); } catch {}
   }
 
   setModels(models) {
@@ -266,6 +271,34 @@ export class CodeArtsAdapter {
   }
 
   async *stream(options) {
+    // 换号重试：非凭据类失败（限流/上游 5xx/空流）时，若开启池容灾则依次尝试其余可签名账号。
+    const prefs = this.prefs();
+    const explicitCredential = options.credential;
+    const candidates = explicitCredential
+      ? [explicitCredential]
+      : this.client.store.orderedAccounts(prefs.poolFailoverEnabled === true);
+    const seenAccountIds = new Set();
+    let lastError;
+    for (const candidate of candidates) {
+      const candidateId = candidate?.id || sessionIdentityOf(candidate);
+      if (!candidateId || seenAccountIds.has(candidateId)) continue;
+      seenAccountIds.add(candidateId);
+      try {
+        for await (const chunk of this.streamOnce(options, candidate)) yield chunk;
+        return;
+      } catch (error) {
+        lastError = error;
+        const message = safeErrorMessage(error);
+        const credentialFailure = /needsRelogin|refresh|STS\d|APIG\.030|invalid_grant|DPoP|签名/i.test(message);
+        // 凭据类失败换下一个账号有意义；非凭据类失败只有开启池容灾才换。
+        const mayContinue = credentialFailure || (prefs.poolFailoverEnabled === true && candidates.length > 1);
+        if (!mayContinue || seenAccountIds.size >= candidates.length) break;
+      }
+    }
+    throw lastError ?? new Error('CodeArts 无可用账号');
+  }
+
+  async *streamOnce(options, candidate) {
     const resolved = await this.resolveModel(PROVIDER, options.model);
     const callOptions = { ...options };
     // 对话窗口选的档位由宿主以 reasoningEffort（camelCase）传下来；没有就落到设置页的默认档。
@@ -277,7 +310,14 @@ export class CodeArtsAdapter {
     )) || normalizeEffortId(callOptions.enable_thinking === false ? 'none' : resolved.reasoning?.defaultEffort);
     if (requestedEffort) callOptions.reasoning_effort = requestedEffort;
     const payload = buildUpstreamPayload(callOptions, resolved);
-    const credential = options.credential ?? await this.client.store.ensure();
+    const credential = candidate?.accessKeyId ? candidate : await this.client.store.ensure(candidate?.id);
+    const startedAtMs = Date.now();
+    const ledgerPurpose = typeof options.purpose === 'string' && options.purpose ? options.purpose : undefined;
+    let ttftMs;
+    let usageInfo;
+    let firstChunkSeen = false;
+    let sawContent = false;
+    let sawDone = false;
     const sessionIdentity = sessionIdentityOf(credential);
     const endpoint = this.client.baseUrl + CHAT_PATH;
     const headers = [
@@ -334,8 +374,6 @@ export class CodeArtsAdapter {
       }
       const decoder = new TextDecoder();
       let buffer = '';
-      let sawContent = false;
-      let sawDone = false;
       let metadataEvents = 0;
       let metadataBytes = 0;
       for await (const value of response) {
@@ -349,6 +387,10 @@ export class CodeArtsAdapter {
           if (raw === '[DONE]') { sawDone = true; continue; }
           let event;
           try { event = JSON.parse(raw); } catch { continue; }
+          if (!firstChunkSeen) {
+            firstChunkSeen = true;
+            ttftMs = Math.max(1, Date.now() - startedAtMs);
+          }
           if (!sawContent) {
             metadataEvents += 1;
             metadataBytes += Buffer.byteLength(raw, 'utf8');
@@ -374,7 +416,10 @@ export class CodeArtsAdapter {
               }
             }
           }
-          if (event?.usage) yield { type: 'usage', usage: event.usage };
+          if (event?.usage) {
+            usageInfo = event.usage;
+            yield { type: 'usage', usage: event.usage };
+          }
         }
       }
       if (!sawContent) throw new Error('CodeArts 上游流结束但未返回任何内容（空回答按失败处理，以便换账号重试）');
@@ -383,7 +428,20 @@ export class CodeArtsAdapter {
       throw new Error(safeErrorMessage(error));
     } finally {
       clearTimeout(timer);
-      await this.client.closeSession({ sessionId, identity: sessionIdentity });
+      try { await this.client.closeSession({ sessionId, identity: sessionIdentity }); } catch {}
+      const usage = usageInfo ?? {};
+      this.recordLedger({
+        atMs: startedAtMs,
+        accountId: credential.id || sessionIdentityOf(credential),
+        model: resolved.id,
+        ...(ledgerPurpose ? { purpose: ledgerPurpose } : {}),
+        ok: sawDone && (sawContent || usageInfo != null),
+        promptTokens: finiteNumber(usage.prompt_tokens, 0),
+        completionTokens: finiteNumber(usage.completion_tokens, 0),
+        cachedTokens: finiteNumber(usage.prompt_tokens_details?.cached_tokens, 0),
+        reasoningTokens: finiteNumber(usage.completion_tokens_details?.reasoning_tokens, 0),
+        ttftMs,
+      });
     }
   }
 
@@ -394,6 +452,7 @@ export class CodeArtsAdapter {
     let completionTokens = 0;
     try {
       for await (const chunk of this.stream({
+        purpose: 'probe',
         model: modelId,
         messages: [
           {

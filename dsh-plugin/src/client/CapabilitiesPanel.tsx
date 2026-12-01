@@ -17,6 +17,8 @@ export function CapabilitiesPanel(props: {
   const [sidebarEnabled, setSidebarEnabled] = useState(caps.sidebarPanelEnabled);
   const [stripHarnessIdentity, setStripHarnessIdentity] = useState(caps.stripHarnessIdentity);
   const [poolFailoverEnabled, setPoolFailoverEnabled] = useState(caps.poolFailoverEnabled);
+  const [autoClaim, setAutoClaim] = useState(caps.autoClaim);
+  const [keepAliveDaemon, setKeepAliveDaemon] = useState(caps.keepAliveDaemon);
   const [baseUrl, setBaseUrl] = useState(caps.baseUrl);
   const [apiBase, setApiBase] = useState(caps.apiBase);
   const [sessionOpenCapability, setSessionOpenCapability] = useState(caps.sessionOpenCapability);
@@ -36,6 +38,8 @@ export function CapabilitiesPanel(props: {
     setSidebarEnabled(caps.sidebarPanelEnabled);
     setStripHarnessIdentity(caps.stripHarnessIdentity);
     setPoolFailoverEnabled(caps.poolFailoverEnabled);
+    setAutoClaim(caps.autoClaim);
+    setKeepAliveDaemon(caps.keepAliveDaemon);
     setBaseUrl(caps.baseUrl);
     setApiBase(caps.apiBase);
     setSessionOpenCapability(caps.sessionOpenCapability);
@@ -79,6 +83,8 @@ export function CapabilitiesPanel(props: {
           pollIntervalSec: Number(pollIntervalSec) || 300,
           stripHarnessIdentity,
           poolFailoverEnabled,
+          autoClaim,
+          keepAliveDaemon,
           baseUrl,
           apiBase,
           sessionOpenCapability,
@@ -192,6 +198,30 @@ export function CapabilitiesPanel(props: {
             <span className="dsm-codearts-pref-copy">
               <span className="dsm-codearts-pref-label">多账号顺序配置（不跨账号复用会话 ID）</span>
               <span className="dsm-codearts-pref-hint">每个账号仍严格使用宿主为其独立开启的 User-Session-Id，绝不跨账号共享槽位。</span>
+            </span>
+          </label>
+
+          <label className="dsm-codearts-pref">
+            <input
+              type="checkbox"
+              checked={autoClaim}
+              onChange={e => setAutoClaim(e.target.checked)}
+            />
+            <span className="dsm-codearts-pref-copy">
+              <span className="dsm-codearts-pref-label">自动领取每日福利（autoClaim）</span>
+              <span className="dsm-codearts-pref-hint">保活巡检时自动领取首个可领福利：每天最多 6 次、最小间隔 10 分钟，幂等键先落盘再回读确认，不冒充成功。</span>
+            </span>
+          </label>
+
+          <label className="dsm-codearts-pref">
+            <input
+              type="checkbox"
+              checked={keepAliveDaemon}
+              onChange={e => setKeepAliveDaemon(e.target.checked)}
+            />
+            <span className="dsm-codearts-pref-copy">
+              <span className="dsm-codearts-pref-label">独立续期守护进程（keepAliveDaemon）</span>
+              <span className="dsm-codearts-pref-hint">宿主退出后仍由后台进程每 20 分钟巡检并续期凭据（避免 STS 过期后对话中断）。关闭则仅在宿主运行时每 15 分钟巡检。</span>
             </span>
           </label>
         </div>
