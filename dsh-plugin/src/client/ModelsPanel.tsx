@@ -35,6 +35,15 @@ function sameOrder(a: string[], b: string[]): boolean {
   return a.every((v, i) => v === b[i]);
 }
 
+function normalizeEffortDict(d: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(d || {})) {
+    const clean = String(v || '').trim().toLowerCase();
+    if (clean) out[k] = clean === 'off' ? 'none' : clean;
+  }
+  return out;
+}
+
 function sameDict(a: Record<string, any>, b: Record<string, any>): boolean {
   const ka = Object.keys(a).filter(k => a[k] !== undefined && a[k] !== '' && a[k] !== 0).sort();
   const kb = Object.keys(b).filter(k => b[k] !== undefined && b[k] !== '' && b[k] !== 0).sort();
@@ -78,7 +87,8 @@ export function ModelsPanel(props: {
   const [orderedIds, setOrderedIds] = useState<string[]>(serverOrderIds);
   const [visibleIds, setVisibleIds] = useState<string[]>(snapshot.visibleModelIds);
   const [imageIds, setImageIds] = useState<string[]>(defaultImgIds);
-  const [defaultEfforts, setDefaultEfforts] = useState<Record<string, string>>(snapshot.capabilities.defaultEfforts);
+  const normalizedServerEfforts = normalizeEffortDict(snapshot.capabilities.defaultEfforts);
+  const [defaultEfforts, setDefaultEfforts] = useState<Record<string, string>>(normalizedServerEfforts);
   const [contextOverrides, setContextOverrides] = useState<Record<string, number>>(snapshot.capabilities.contextOverrides);
 
   const dragIdRef = useRef<string | null>(null);
@@ -102,7 +112,7 @@ export function ModelsPanel(props: {
   }, [snapshot.imageSelectionExplicit, snapshot.capabilities.imageModelIds.join(','), snapshot.models.length]);
 
   useEffect(() => {
-    setDefaultEfforts(snapshot.capabilities.defaultEfforts);
+    setDefaultEfforts(normalizeEffortDict(snapshot.capabilities.defaultEfforts));
   }, [JSON.stringify(snapshot.capabilities.defaultEfforts)]);
 
   useEffect(() => {
@@ -116,7 +126,7 @@ export function ModelsPanel(props: {
 
   const dirty = !sameArr(visibleIds, snapshot.visibleModelIds)
     || !sameArr(imageIds, defaultImgIds)
-    || !sameDict(defaultEfforts, snapshot.capabilities.defaultEfforts)
+    || !sameDict(defaultEfforts, normalizedServerEfforts)
     || !sameDict(contextOverrides, snapshot.capabilities.contextOverrides)
     || !sameOrder(orderedIds, serverOrderIds);
 
@@ -439,7 +449,7 @@ export function ModelsPanel(props: {
               setOrderedIds(serverOrderIds);
               setVisibleIds(snapshot.visibleModelIds);
               setImageIds(defaultImgIds);
-              setDefaultEfforts(snapshot.capabilities.defaultEfforts);
+              setDefaultEfforts(normalizedServerEfforts);
               setContextOverrides(snapshot.capabilities.contextOverrides);
             }}
           >

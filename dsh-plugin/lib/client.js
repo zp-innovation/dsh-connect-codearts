@@ -1385,6 +1385,14 @@ function sameOrder(a, b) {
   if (a.length !== b.length) return false;
   return a.every((v, i) => v === b[i]);
 }
+function normalizeEffortDict(d) {
+  const out = {};
+  for (const [k, v] of Object.entries(d || {})) {
+    const clean = String(v || "").trim().toLowerCase();
+    if (clean) out[k] = clean === "off" ? "none" : clean;
+  }
+  return out;
+}
 function sameDict(a, b) {
   const ka = Object.keys(a).filter((k) => a[k] !== void 0 && a[k] !== "" && a[k] !== 0).sort();
   const kb = Object.keys(b).filter((k) => b[k] !== void 0 && b[k] !== "" && b[k] !== 0).sort();
@@ -1417,7 +1425,8 @@ function ModelsPanel(props) {
   const [orderedIds, setOrderedIds] = (0, import_react3.useState)(serverOrderIds);
   const [visibleIds, setVisibleIds] = (0, import_react3.useState)(snapshot.visibleModelIds);
   const [imageIds, setImageIds] = (0, import_react3.useState)(defaultImgIds);
-  const [defaultEfforts, setDefaultEfforts] = (0, import_react3.useState)(snapshot.capabilities.defaultEfforts);
+  const normalizedServerEfforts = normalizeEffortDict(snapshot.capabilities.defaultEfforts);
+  const [defaultEfforts, setDefaultEfforts] = (0, import_react3.useState)(normalizedServerEfforts);
   const [contextOverrides, setContextOverrides] = (0, import_react3.useState)(snapshot.capabilities.contextOverrides);
   const dragIdRef = (0, import_react3.useRef)(null);
   const [dragId, setDragId] = (0, import_react3.useState)(null);
@@ -1434,7 +1443,7 @@ function ModelsPanel(props) {
     );
   }, [snapshot.imageSelectionExplicit, snapshot.capabilities.imageModelIds.join(","), snapshot.models.length]);
   (0, import_react3.useEffect)(() => {
-    setDefaultEfforts(snapshot.capabilities.defaultEfforts);
+    setDefaultEfforts(normalizeEffortDict(snapshot.capabilities.defaultEfforts));
   }, [JSON.stringify(snapshot.capabilities.defaultEfforts)]);
   (0, import_react3.useEffect)(() => {
     setContextOverrides(snapshot.capabilities.contextOverrides);
@@ -1443,7 +1452,7 @@ function ModelsPanel(props) {
     () => sortModelsByOrder(snapshot.models, orderedIds),
     [snapshot.models, orderedIds]
   );
-  const dirty = !sameArr(visibleIds, snapshot.visibleModelIds) || !sameArr(imageIds, defaultImgIds) || !sameDict(defaultEfforts, snapshot.capabilities.defaultEfforts) || !sameDict(contextOverrides, snapshot.capabilities.contextOverrides) || !sameOrder(orderedIds, serverOrderIds);
+  const dirty = !sameArr(visibleIds, snapshot.visibleModelIds) || !sameArr(imageIds, defaultImgIds) || !sameDict(defaultEfforts, normalizedServerEfforts) || !sameDict(contextOverrides, snapshot.capabilities.contextOverrides) || !sameOrder(orderedIds, serverOrderIds);
   const runAction = async (tag, fn) => {
     setBusy(tag);
     setErr(void 0);
@@ -1762,7 +1771,7 @@ function ModelsPanel(props) {
             setOrderedIds(serverOrderIds);
             setVisibleIds(snapshot.visibleModelIds);
             setImageIds(defaultImgIds);
-            setDefaultEfforts(snapshot.capabilities.defaultEfforts);
+            setDefaultEfforts(normalizedServerEfforts);
             setContextOverrides(snapshot.capabilities.contextOverrides);
           },
           children: "\u653E\u5F03\u4FEE\u6539"

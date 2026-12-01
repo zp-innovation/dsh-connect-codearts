@@ -353,6 +353,8 @@ for (const label of ['总积分', '积分', '套餐积分', '基础包积分', '
 {
   const { sortModelsByOrder } = await import('../lib/index.js');
   assert.equal(typeof sortModelsByOrder, 'function');
+  const libIndexJs = readFileSync(resolve(base, 'lib/index.js'), 'utf8');
+  assert.match(libIndexJs, /shimTokenConfigured:[\s\S]{0,120}modelOrder:/, 'lib/index.js must return modelOrder in capabilitiesFromConfig');
   const sorted = sortModelsByOrder([{ id: 'a' }, { id: 'b' }, { id: 'c' }], ['c', 'a']);
   assert.deepEqual(sorted.map(m => m.id), ['c', 'a', 'b']);
   const modelsPanelSrc = readFileSync(resolve(base, 'src/client/ModelsPanel.tsx'), 'utf8');

@@ -132,6 +132,7 @@ function capabilitiesFromConfig(cfg) {
     sessionCloseCapability: String(cfg.sessionCloseCapability || ''),
     credentialRefreshCapability: String(cfg.credentialRefreshCapability || ''),
     shimTokenConfigured: Boolean(cfg.shimToken || process.env.DSH_CODEARTS_SHIM_TOKEN),
+    modelOrder: Array.isArray(cfg.modelOrder) ? cfg.modelOrder.map(String).filter(Boolean) : [],
     imageModelIds: Array.isArray(cfg.imageModelIds) ? cfg.imageModelIds.map(String) : [],
     defaultEfforts,
     contextOverrides,
