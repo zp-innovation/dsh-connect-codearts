@@ -1,7 +1,8 @@
 {
   "name": "dsh-connect-codearts",
   "version": "0.1.0",
-  "description": "Independent TypeScript/Cordis DSH bundle plugin for the CodeArts provider; complements the existing Rust/WASM package in this repository.",
+  "description": "CodeArts（华为云）接入 DSH：账号池与网页授权登录、模型目录、积分余额与福利领取，保留本仓库既有 Rust/WASM 插件。",
+  "icon": "icons/dsh-connect-codearts-128.png",
   "license": "AGPL-3.0-only",
   "type": "module",
   "main": "lib/index.js",
@@ -20,7 +21,8 @@
     "build": "node build.mjs",
     "test": "node scripts/test.mjs",
     "check:namespace": "node scripts/check-namespace.mjs",
-    "check": "node scripts/test.mjs && node scripts/check-namespace.mjs"
+    "check:icon": "node scripts/check-icon.mjs",
+    "check": "node scripts/test.mjs && node scripts/check-namespace.mjs && node scripts/check-icon.mjs"
   },
   "dsh": {
     "bundle": {
@@ -51,5 +53,13 @@
   "private": true,
   "bin": {
     "dsh-connect-codearts": "./lib/bin.js"
-  }
+  },
+  "files": [
+    "lib",
+    "src",
+    "locale",
+    "icons",
+    "cordis.patch.yml",
+    "README.md"
+  ]
 }

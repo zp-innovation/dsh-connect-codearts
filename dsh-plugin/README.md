@@ -49,12 +49,28 @@ This directory is additive: the existing Rust/WASM plugin in the repository root
 Cookie 会话不产生 AK/SK，因此 **不能** 发起需要 `SDK-HMAC-SHA256` 签名的对话请求；对话仍必须使用桌面端凭据或 AK/SK。
 账号下拉框会以 `[网页 Cookie N]` 标注这类记录，避免误认为可对话账号。
 
+## 图标（官方 logo）
+
+插件卡片图标由 `package.json` 的 `"icon": "icons/dsh-connect-codearts-128.png"` 提供：DSH 在每次插件清点（`PluginPackages.metaOf` → `readPluginMeta`）时读取清单，把图标转成 `data:image/png;base64,…` 交给界面，**不缓存**，所以改完只需重开设置页。
+
+| 用途 | 文件 |
+| --- | --- |
+| 已安装插件列表卡片 | `icons/dsh-connect-codearts-128.png`（128×128，5.7 KB） |
+| 设置页页头 / 侧栏槽位 / 分组图标 | `src/icon.mjs` 内嵌的同一张官方图 256×256 |
+
+图标取自本机 CodeArts IDE 安装目录 `resources/build/icon.png`（512×512 官方应用图标），高位三次卷积等比缩放，保留原透明圆角。宿主对清单图标的硬约束（`src/check-icon.mjs` 逐条断言）：
+
+- 必须是相对路径，且 realpath 后仍留在清单所在目录内；
+- 只接受 SVG/PNG/JPEG/WebP，且不超过 256 KiB；
+- 解析失败只会丢掉图标并保留文案，但这里选择让 `check:icon` 直接失败。
+
 ## Commands
 
 ```bash
 node build.mjs
 node scripts/test.mjs
 node scripts/check-namespace.mjs
+node scripts/check-icon.mjs
 ```
 
 ## Host capability requirements
