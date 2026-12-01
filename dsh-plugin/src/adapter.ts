@@ -16,6 +16,7 @@ import {
   UPSTREAM_LANGUAGE,
   UPSTREAM_PLUGIN_NAME,
   UPSTREAM_PLUGIN_VERSION,
+  sortModelsByOrder,
 } from './constants.js';
 import { sha256Hex, signRequest } from './signing.js';
 import { safeErrorMessage, sessionIdentityOf } from './store.js';
@@ -253,7 +254,7 @@ export class CodeArtsAdapter {
     const filtered = prefs.visibleModelsExplicit && Array.isArray(prefs.visibleModelIds)
       ? baseList.filter(model => prefs.visibleModelIds.includes(model.id))
       : baseList;
-    return filtered.map(model => this.decorateModel(model));
+    return sortModelsByOrder(filtered, prefs.modelOrder).map(model => this.decorateModel(model));
   }
 
   async resolveModel(provider, model) {

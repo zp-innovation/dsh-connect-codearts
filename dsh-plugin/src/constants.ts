@@ -89,3 +89,22 @@ export const OAUTH_PLUGIN_VERSION = '5.2.0';
 export const OAUTH_REDIRECT_PATH = '/oauth/callback';
 export const OAUTH_TOKEN_PATH = '/v1/oauth2/tokens';
 export const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
+
+export function sortModelsByOrder(models, order) {
+  const list = Array.isArray(models) ? [...models] : [];
+  if (!Array.isArray(order) || order.length === 0) return list;
+  const rank = new Map();
+  for (let i = 0; i < order.length; i += 1) {
+    const key = String(order[i] ?? '').trim();
+    if (key && !rank.has(key)) rank.set(key, i);
+  }
+  if (rank.size === 0) return list;
+  return list
+    .map((item, idx) => ({
+      item,
+      idx,
+      rank: rank.has(item?.id) ? rank.get(item.id) : Number.MAX_SAFE_INTEGER,
+    }))
+    .sort((a, b) => (a.rank !== b.rank ? a.rank - b.rank : a.idx - b.idx))
+    .map(entry => entry.item);
+}

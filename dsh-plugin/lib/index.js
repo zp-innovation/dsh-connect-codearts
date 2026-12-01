@@ -940,6 +940,21 @@ var OAUTH_PLUGIN_VERSION = "5.2.0";
 var OAUTH_REDIRECT_PATH = "/oauth/callback";
 var OAUTH_TOKEN_PATH = "/v1/oauth2/tokens";
 var OAUTH_STATE_TTL_MS = 10 * 60 * 1e3;
+function sortModelsByOrder(models, order) {
+  const list = Array.isArray(models) ? [...models] : [];
+  if (!Array.isArray(order) || order.length === 0) return list;
+  const rank = /* @__PURE__ */ new Map();
+  for (let i = 0; i < order.length; i += 1) {
+    const key = String(order[i] ?? "").trim();
+    if (key && !rank.has(key)) rank.set(key, i);
+  }
+  if (rank.size === 0) return list;
+  return list.map((item, idx) => ({
+    item,
+    idx,
+    rank: rank.has(item?.id) ? rank.get(item.id) : Number.MAX_SAFE_INTEGER
+  })).sort((a, b) => a.rank !== b.rank ? a.rank - b.rank : a.idx - b.idx).map((entry) => entry.item);
+}
 
 // src/signing.ts
 import { createHash, createHmac } from "node:crypto";
@@ -2662,7 +2677,7 @@ var CodeArtsAdapter = class {
     if (prefs.enabled === false) return [];
     const baseList = this.client.models.filter((model) => model.display_enabled !== false);
     const filtered = prefs.visibleModelsExplicit && Array.isArray(prefs.visibleModelIds) ? baseList.filter((model) => prefs.visibleModelIds.includes(model.id)) : baseList;
-    return filtered.map((model) => this.decorateModel(model));
+    return sortModelsByOrder(filtered, prefs.modelOrder).map((model) => this.decorateModel(model));
   }
   async resolveModel(provider, model) {
     if (typeof model !== "string" || model === "") throw new Error("model_not_found");
@@ -3998,6 +4013,7 @@ var Config = Schema.object({
   credentialRefreshCapability: Schema.string().default("").description("Optional host capability name used to refresh CodeArts credentials").volatile(),
   shimToken: Schema.string().default("").description("Bearer token required by the loopback OpenAI-compatible shim").volatile(),
   visibleModelIds: Schema.array(Schema.string()).default([]).description("Explicit list of visible CodeArts model IDs").volatile(),
+  modelOrder: Schema.array(Schema.string()).default([]).description("Explicit display order of CodeArts model IDs").volatile(),
   visibleModelsExplicit: Schema.boolean().default(false).description("Whether visibleModelIds has been explicitly configured").volatile(),
   imageModelIds: Schema.array(Schema.string()).default([]).description("Model IDs with image input enabled").volatile(),
   imageSelectionExplicit: Schema.boolean().default(false).description("Whether imageModelIds has been explicitly configured").volatile(),
@@ -4082,7 +4098,7 @@ function capabilitiesFromConfig(cfg) {
 }
 function toPublicModels(rawModels, caps) {
   const imageIds = caps.imageModelIds;
-  return (Array.isArray(rawModels) ? rawModels : []).map((model) => {
+  return sortModelsByOrder(rawModels, caps.modelOrder).map((model) => {
     const overrideCtx = caps.contextOverrides[model.id];
     const baseCtx = Number(model.contextWindow || 0);
     const contextWindow = typeof overrideCtx === "number" && overrideCtx > 0 ? baseCtx > 0 ? Math.min(baseCtx, overrideCtx) : overrideCtx : baseCtx;
@@ -4163,6 +4179,7 @@ function apply(ctx, initialConfig) {
       enabled: live.enabled !== false,
       visibleModelIds: Array.isArray(live.visibleModelIds) ? live.visibleModelIds.map(String) : [],
       visibleModelsExplicit: live.visibleModelsExplicit === true,
+      modelOrder: Array.isArray(live.modelOrder) ? live.modelOrder.map(String).filter(Boolean) : [],
       imageModelIds: Array.isArray(live.imageModelIds) ? live.imageModelIds.map(String) : [],
       imageSelectionExplicit: live.imageSelectionExplicit === true,
       defaultEfforts: capabilitiesFromConfig(live).defaultEfforts,
@@ -4701,6 +4718,9 @@ function apply(ctx, initialConfig) {
             patch.visibleModelIds = body.visibleModelIds.map(String);
             patch.visibleModelsExplicit = true;
           }
+          if (Array.isArray(body.modelOrder)) {
+            patch.modelOrder = body.modelOrder.map(String).filter(Boolean);
+          }
           if (Array.isArray(body.imageModelIds)) {
             patch.imageModelIds = body.imageModelIds.map(String);
             patch.imageSelectionExplicit = true;
@@ -4914,6 +4934,7 @@ export {
   resolveDpopMaterial,
   safeErrorMessage,
   signRequest,
+  sortModelsByOrder,
   spawnKeeper,
   stopKeeper,
   tokenToCredential,

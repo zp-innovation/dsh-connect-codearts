@@ -349,4 +349,21 @@ for (const label of ['总积分', '积分', '套餐积分', '基础包积分', '
   assert.ok(accountPanelSrc.includes(label), 'missing popover label: ' + label);
 }
 
+// Regression: model drag order sorting & ModelsPanel DnD wiring
+{
+  const { sortModelsByOrder } = await import('../lib/index.js');
+  assert.equal(typeof sortModelsByOrder, 'function');
+  const sorted = sortModelsByOrder([{ id: 'a' }, { id: 'b' }, { id: 'c' }], ['c', 'a']);
+  assert.deepEqual(sorted.map(m => m.id), ['c', 'a', 'b']);
+  const modelsPanelSrc = readFileSync(resolve(base, 'src/client/ModelsPanel.tsx'), 'utf8');
+  assert.match(modelsPanelSrc, /draggable=/);
+  assert.match(modelsPanelSrc, /onDragStart=/);
+  assert.match(modelsPanelSrc, /onDrop=/);
+  assert.match(modelsPanelSrc, /dsm-codearts-drag-handle/);
+  assert.match(modelsPanelSrc, /modelOrder/);
+  const clientJs = readFileSync(resolve(base, 'lib/client.js'), 'utf8');
+  assert.match(clientJs, /dsm-codearts-drag-handle/);
+  assert.match(clientJs, /modelOrder/);
+}
+
 console.log('dsh-connect-codearts static and behavioral checks passed');

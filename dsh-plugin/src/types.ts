@@ -178,6 +178,7 @@ export interface CodeArtsCapabilities {
   sessionCloseCapability: string;
   credentialRefreshCapability: string;
   shimTokenConfigured: boolean;
+  modelOrder: string[];
   imageModelIds: string[];
   defaultEfforts: Record<string, string>;
   contextOverrides: Record<string, number>;

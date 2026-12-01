@@ -60,6 +60,21 @@ var USAGE_LEDGER_RETENTION_MS = 30 * 24 * 60 * 60 * 1e3;
 var WELFARE_DAY_OFFSET_MS = 8 * 60 * 60 * 1e3;
 var WELFARE_MIN_GAP_MS = 10 * 60 * 1e3;
 var OAUTH_STATE_TTL_MS = 10 * 60 * 1e3;
+function sortModelsByOrder(models, order) {
+  const list = Array.isArray(models) ? [...models] : [];
+  if (!Array.isArray(order) || order.length === 0) return list;
+  const rank = /* @__PURE__ */ new Map();
+  for (let i = 0; i < order.length; i += 1) {
+    const key = String(order[i] ?? "").trim();
+    if (key && !rank.has(key)) rank.set(key, i);
+  }
+  if (rank.size === 0) return list;
+  return list.map((item, idx) => ({
+    item,
+    idx,
+    rank: rank.has(item?.id) ? rank.get(item.id) : Number.MAX_SAFE_INTEGER
+  })).sort((a, b) => a.rank !== b.rank ? a.rank - b.rank : a.idx - b.idx).map((entry) => entry.item);
+}
 
 // src/client/CodeArtsCard.tsx
 var import_react4 = require("react");
@@ -1366,6 +1381,10 @@ function sameArr(a, b) {
   const sb = [...b].sort();
   return sa.every((v, i) => v === sb[i]);
 }
+function sameOrder(a, b) {
+  if (a.length !== b.length) return false;
+  return a.every((v, i) => v === b[i]);
+}
 function sameDict(a, b) {
   const ka = Object.keys(a).filter((k) => a[k] !== void 0 && a[k] !== "" && a[k] !== 0).sort();
   const kb = Object.keys(b).filter((k) => b[k] !== void 0 && b[k] !== "" && b[k] !== 0).sort();
@@ -1380,16 +1399,32 @@ function formatProbe(probe) {
   if (probe.tokensPerSec !== void 0) parts.push(probe.tokensPerSec + " tok/s");
   return parts.join(" \xB7 ");
 }
+function moveModelId(ids, sourceId, targetId, pos) {
+  const clean = ids.filter((id) => id !== sourceId);
+  const idx = clean.indexOf(targetId);
+  if (idx < 0) return ids;
+  const insertAt = pos === "after" ? idx + 1 : idx;
+  clean.splice(insertAt, 0, sourceId);
+  return clean;
+}
 function ModelsPanel(props) {
   const { snapshot, apiFetch: apiFetch2, onUpdate } = props;
   const [busy, setBusy] = (0, import_react3.useState)();
   const [err, setErr] = (0, import_react3.useState)();
   const [notice, setNotice] = (0, import_react3.useState)();
   const defaultImgIds = snapshot.imageSelectionExplicit ? snapshot.capabilities.imageModelIds : snapshot.models.filter((m) => m.vision).map((m) => m.id);
+  const serverOrderIds = snapshot.models.map((m) => m.id);
+  const [orderedIds, setOrderedIds] = (0, import_react3.useState)(serverOrderIds);
   const [visibleIds, setVisibleIds] = (0, import_react3.useState)(snapshot.visibleModelIds);
   const [imageIds, setImageIds] = (0, import_react3.useState)(defaultImgIds);
   const [defaultEfforts, setDefaultEfforts] = (0, import_react3.useState)(snapshot.capabilities.defaultEfforts);
   const [contextOverrides, setContextOverrides] = (0, import_react3.useState)(snapshot.capabilities.contextOverrides);
+  const dragIdRef = (0, import_react3.useRef)(null);
+  const [dragId, setDragId] = (0, import_react3.useState)(null);
+  const [dropTarget, setDropTarget] = (0, import_react3.useState)(null);
+  (0, import_react3.useEffect)(() => {
+    setOrderedIds(snapshot.models.map((m) => m.id));
+  }, [snapshot.models.map((m) => m.id).join(",")]);
   (0, import_react3.useEffect)(() => {
     setVisibleIds(snapshot.visibleModelIds);
   }, [snapshot.visibleModelIds.join(",")]);
@@ -1404,7 +1439,11 @@ function ModelsPanel(props) {
   (0, import_react3.useEffect)(() => {
     setContextOverrides(snapshot.capabilities.contextOverrides);
   }, [JSON.stringify(snapshot.capabilities.contextOverrides)]);
-  const dirty = !sameArr(visibleIds, snapshot.visibleModelIds) || !sameArr(imageIds, defaultImgIds) || !sameDict(defaultEfforts, snapshot.capabilities.defaultEfforts) || !sameDict(contextOverrides, snapshot.capabilities.contextOverrides);
+  const orderedModels = (0, import_react3.useMemo)(
+    () => sortModelsByOrder(snapshot.models, orderedIds),
+    [snapshot.models, orderedIds]
+  );
+  const dirty = !sameArr(visibleIds, snapshot.visibleModelIds) || !sameArr(imageIds, defaultImgIds) || !sameDict(defaultEfforts, snapshot.capabilities.defaultEfforts) || !sameDict(contextOverrides, snapshot.capabilities.contextOverrides) || !sameOrder(orderedIds, serverOrderIds);
   const runAction = async (tag, fn) => {
     setBusy(tag);
     setErr(void 0);
@@ -1424,6 +1463,22 @@ function ModelsPanel(props) {
   const toggleImage = (id) => {
     setImageIds((prev) => prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]);
   };
+  const persistOrder = async (nextOrder) => {
+    setOrderedIds(nextOrder);
+    await runAction("saveOrder", async () => {
+      const res = await apiFetch2("/models/save", {
+        method: "POST",
+        body: JSON.stringify({ modelOrder: nextOrder })
+      });
+      onUpdate(res.snapshot);
+      return "\u6A21\u578B\u6392\u5E8F\u5DF2\u4FDD\u5B58\u5E76\u540C\u6B65\u81F3 DSH";
+    });
+  };
+  const clearDrag = () => {
+    dragIdRef.current = null;
+    setDragId(null);
+    setDropTarget(null);
+  };
   return /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("section", { className: "dsm-codearts-models", "aria-label": "\u6A21\u578B", children: [
     err ? /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("p", { className: "dsm-codearts-error", role: "alert", children: err }) : null,
     notice ? /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("p", { className: "dsm-codearts-ok-banner", children: notice }) : null,
@@ -1438,7 +1493,7 @@ function ModelsPanel(props) {
           dirty ? /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("span", { className: "dsm-codearts-models-dirty", children: "\u6709\u672A\u4FDD\u5B58\u4FEE\u6539" }) : null
         ] }),
         /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("p", { className: "dsm-codearts-sub", children: [
-          "\u4E09\u6E90\u5408\u5E76\uFF08agent \u2192 builtin \u2192 benefit\uFF09\uFF0Cid \u5927\u5C0F\u5199\u654F\u611F \xB7 \u5DF2\u542F\u7528 ",
+          "\u4E09\u6E90\u5408\u5E76\uFF08agent \u2192 builtin \u2192 benefit\uFF09\uFF0Cid \u5927\u5C0F\u5199\u654F\u611F \xB7 \u62D6\u62FD\u884C\u53EF\u6392\u5E8F \xB7 \u5DF2\u542F\u7528 ",
           visibleIds.length,
           " \u4E2A\u6A21\u578B"
         ] })
@@ -1497,144 +1552,205 @@ function ModelsPanel(props) {
         )
       ] })
     ] }),
-    snapshot.models.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("p", { className: "dsm-codearts-off-notice", children: snapshot.catalogWarnings.length > 0 ? snapshot.catalogWarnings[0] : "\u8BE5\u8D26\u53F7\u6CA1\u6709\u8FD4\u56DE\u4EFB\u4F55\u53EF\u7528\u6A21\u578B\uFF08\u5BFC\u5165\u5E76\u914D\u7F6E\u51ED\u636E\u540E\u53EF\u4ECE CodeArts \u5237\u65B0\u771F\u5B9E\u6A21\u578B\u76EE\u5F55\uFF09" }) : /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("div", { className: "dsm-codearts-model-list", children: snapshot.models.map((model) => {
-      const enabled = visibleIds.includes(model.id);
-      const imgOn = imageIds.includes(model.id);
-      const probe = snapshot.probes[model.id];
-      const probeText = formatProbe(probe);
-      const budget = contextOverrides[model.id] ?? 0;
-      const effort = defaultEfforts[model.id] ?? "";
-      return /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)(
-        "div",
-        {
-          className: enabled ? "dsm-codearts-model-row" : "dsm-codearts-model-row dsm-codearts-model-row-disabled",
-          children: [
-            /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "dsm-codearts-model-head", children: [
-              /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("label", { className: "dsm-codearts-model-enabled", children: [
-                /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(
-                  "input",
-                  {
-                    type: "checkbox",
-                    checked: enabled,
-                    onChange: () => toggleVisible(model.id)
-                  }
-                ),
-                /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("span", { className: "dsm-codearts-model-copy", children: [
-                  /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("span", { className: "dsm-codearts-model-name", children: [
-                    /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("span", { children: model.name }),
-                    model.name !== model.id ? /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("span", { className: "dsm-codearts-code", children: model.id }) : null
-                  ] }),
-                  model.benefit ? /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("span", { className: "dsm-codearts-badge dsm-codearts-badge-amber", children: "\u798F\u5229 \xB7 maas_type" }) : /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("span", { className: "dsm-codearts-badge dsm-codearts-badge-gray", children: model.source })
-                ] })
-              ] }),
-              /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "dsm-codearts-model-controls", children: [
-                /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("label", { className: "dsm-codearts-inline-check", children: [
-                  /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(
-                    "input",
-                    {
-                      type: "checkbox",
-                      checked: imgOn,
-                      onChange: () => toggleImage(model.id)
-                    }
-                  ),
-                  /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("span", { children: "\u56FE\u7247" })
-                ] }),
-                /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(
-                  "select",
-                  {
-                    className: "dsm-codearts-context-budget",
-                    value: budget,
-                    "aria-label": model.id + " \u4E0A\u4E0B\u6587\u9884\u7B97",
-                    onChange: (e) => {
-                      const val = Number(e.target.value);
-                      setContextOverrides((prev) => {
-                        const next = { ...prev };
-                        if (val > 0) next[model.id] = val;
-                        else delete next[model.id];
-                        return next;
-                      });
-                    },
-                    children: BUDGET_PRESETS.map((p) => /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("option", { value: p.value, children: [
-                      "\u4E0A\u4E0B\u6587: ",
-                      p.label
-                    ] }, p.value))
-                  }
-                ),
-                /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)(
-                  "select",
-                  {
-                    className: "dsm-codearts-effort-select",
-                    value: effort,
-                    "aria-label": model.id + " \u9ED8\u8BA4\u63A8\u7406\u5F3A\u5EA6",
-                    onChange: (e) => {
-                      const val = e.target.value;
-                      setDefaultEfforts((prev) => {
-                        const next = { ...prev };
-                        if (val) next[model.id] = val;
-                        else delete next[model.id];
-                        return next;
-                      });
-                    },
-                    children: [
-                      /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("option", { value: "", children: "\u63A8\u7406: \u9ED8\u8BA4" }),
-                      (model.efforts?.length ? model.efforts : REASONING_EFFORTS.map((effort2) => effort2.id)).map((ef) => /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("option", { value: ef, children: [
-                        "\u63A8\u7406: ",
-                        EFFORT_LABELS[ef] || ef
-                      ] }, ef))
-                    ]
-                  }
-                ),
-                /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(
-                  "button",
-                  {
-                    type: "button",
-                    className: "dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm",
-                    disabled: !!busy,
-                    onClick: () => runAction("probe-" + model.id, async () => {
-                      const res = await apiFetch2("/models/probe", {
-                        method: "POST",
-                        body: JSON.stringify({ modelId: model.id, speedtest: false })
-                      });
-                      onUpdate(res.snapshot);
-                    }),
-                    children: "\u6D4B\u8BD5"
-                  }
-                ),
-                /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(
-                  "button",
-                  {
-                    type: "button",
-                    className: "dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm",
-                    disabled: !!busy,
-                    onClick: () => runAction("speed-" + model.id, async () => {
-                      const res = await apiFetch2("/models/probe", {
-                        method: "POST",
-                        body: JSON.stringify({ modelId: model.id, speedtest: true })
-                      });
-                      onUpdate(res.snapshot);
-                    }),
-                    children: "\u6D4B\u901F"
-                  }
-                )
-              ] })
-            ] }),
-            /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("div", { className: "dsm-codearts-model-details", children: /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "dsm-codearts-model-meta", children: [
-              /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("span", { children: [
-                "\u4E0A\u4E0B\u6587 ",
-                fmtK(model.contextWindow)
-              ] }),
-              /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("span", { children: [
-                "\u6700\u5927\u8F93\u51FA ",
-                fmtK(model.maxTokens)
-              ] }),
-              model.description ? /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("span", { children: model.description }) : null
-            ] }) }),
-            probeText ? /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("p", { className: probe?.ok ? "dsm-codearts-probe-line dsm-codearts-probe-ok" : "dsm-codearts-probe-line dsm-codearts-probe-bad", children: probeText }) : null
-          ]
+    snapshot.models.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("p", { className: "dsm-codearts-off-notice", children: snapshot.catalogWarnings.length > 0 ? snapshot.catalogWarnings[0] : "\u8BE5\u8D26\u53F7\u6CA1\u6709\u8FD4\u56DE\u4EFB\u4F55\u53EF\u7528\u6A21\u578B\uFF08\u5BFC\u5165\u5E76\u914D\u7F6E\u51ED\u636E\u540E\u53EF\u4ECE CodeArts \u5237\u65B0\u771F\u5B9E\u6A21\u578B\u76EE\u5F55\uFF09" }) : /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(
+      "div",
+      {
+        className: "dsm-codearts-model-list",
+        onDragOver: (e) => {
+          e.preventDefault();
         },
-        model.id
-      );
-    }) }),
+        children: orderedModels.map((model) => {
+          const enabled = visibleIds.includes(model.id);
+          const imgOn = imageIds.includes(model.id);
+          const probe = snapshot.probes[model.id];
+          const probeText = formatProbe(probe);
+          const budget = contextOverrides[model.id] ?? 0;
+          const effort = defaultEfforts[model.id] ?? "";
+          const isDragging = dragId === model.id;
+          const dropClass = dropTarget?.id === model.id ? dropTarget.pos === "before" ? " dsm-codearts-model-row-drop-before" : " dsm-codearts-model-row-drop-after" : "";
+          return /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)(
+            "div",
+            {
+              draggable: !busy,
+              onDragStart: (e) => {
+                const target = e.target;
+                if (target && /^(INPUT|SELECT|OPTION|TEXTAREA|BUTTON)$/.test(target.tagName)) {
+                  e.preventDefault();
+                  return;
+                }
+                dragIdRef.current = model.id;
+                setDragId(model.id);
+                e.dataTransfer.effectAllowed = "move";
+                e.dataTransfer.setData("text/plain", model.id);
+              },
+              onDragOver: (e) => {
+                e.preventDefault();
+                const sourceId = dragIdRef.current;
+                if (!sourceId || sourceId === model.id) {
+                  if (dropTarget) setDropTarget(null);
+                  return;
+                }
+                e.dataTransfer.dropEffect = "move";
+                const rect = e.currentTarget.getBoundingClientRect();
+                const pos = e.clientY < rect.top + rect.height / 2 ? "before" : "after";
+                if (dropTarget?.id !== model.id || dropTarget.pos !== pos) {
+                  setDropTarget({ id: model.id, pos });
+                }
+              },
+              onDrop: (e) => {
+                e.preventDefault();
+                const sourceId = dragIdRef.current || e.dataTransfer.getData("text/plain");
+                const rect = e.currentTarget.getBoundingClientRect();
+                const pos = dropTarget?.id === model.id ? dropTarget.pos : e.clientY < rect.top + rect.height / 2 ? "before" : "after";
+                clearDrag();
+                if (!sourceId || sourceId === model.id) return;
+                const nextOrder = moveModelId(orderedModels.map((m) => m.id), sourceId, model.id, pos);
+                if (!sameOrder(nextOrder, orderedModels.map((m) => m.id))) {
+                  void persistOrder(nextOrder);
+                }
+              },
+              onDragEnd: clearDrag,
+              className: "dsm-codearts-model-row" + (enabled ? "" : " dsm-codearts-model-row-disabled") + (isDragging ? " dsm-codearts-model-row-dragging" : "") + dropClass,
+              children: [
+                /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "dsm-codearts-model-head", children: [
+                  /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { style: { display: "flex", alignItems: "center", gap: 4, flex: 1, minWidth: 0 }, children: [
+                    /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(
+                      "span",
+                      {
+                        className: "dsm-codearts-drag-handle",
+                        title: "\u62D6\u62FD\u8C03\u6574\u6A21\u578B\u987A\u5E8F",
+                        "aria-label": "\u62D6\u62FD\u6392\u5E8F " + model.name,
+                        children: "\u22EE\u22EE"
+                      }
+                    ),
+                    /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("label", { className: "dsm-codearts-model-enabled", children: [
+                      /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(
+                        "input",
+                        {
+                          type: "checkbox",
+                          checked: enabled,
+                          onChange: () => toggleVisible(model.id)
+                        }
+                      ),
+                      /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("span", { className: "dsm-codearts-model-copy", children: [
+                        /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("span", { className: "dsm-codearts-model-name", children: [
+                          /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("span", { children: model.name }),
+                          model.name !== model.id ? /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("span", { className: "dsm-codearts-code", children: model.id }) : null
+                        ] }),
+                        model.benefit ? /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("span", { className: "dsm-codearts-badge dsm-codearts-badge-amber", children: "\u798F\u5229 \xB7 maas_type" }) : /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("span", { className: "dsm-codearts-badge dsm-codearts-badge-gray", children: model.source })
+                      ] })
+                    ] })
+                  ] }),
+                  /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "dsm-codearts-model-controls", children: [
+                    /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("label", { className: "dsm-codearts-inline-check", children: [
+                      /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(
+                        "input",
+                        {
+                          type: "checkbox",
+                          checked: imgOn,
+                          onChange: () => toggleImage(model.id)
+                        }
+                      ),
+                      /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("span", { children: "\u56FE\u7247" })
+                    ] }),
+                    /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(
+                      "select",
+                      {
+                        className: "dsm-codearts-context-budget",
+                        value: budget,
+                        "aria-label": model.id + " \u4E0A\u4E0B\u6587\u9884\u7B97",
+                        onChange: (e) => {
+                          const val = Number(e.target.value);
+                          setContextOverrides((prev) => {
+                            const next = { ...prev };
+                            if (val > 0) next[model.id] = val;
+                            else delete next[model.id];
+                            return next;
+                          });
+                        },
+                        children: BUDGET_PRESETS.map((p) => /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("option", { value: p.value, children: [
+                          "\u4E0A\u4E0B\u6587: ",
+                          p.label
+                        ] }, p.value))
+                      }
+                    ),
+                    /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)(
+                      "select",
+                      {
+                        className: "dsm-codearts-effort-select",
+                        value: effort,
+                        "aria-label": model.id + " \u9ED8\u8BA4\u63A8\u7406\u5F3A\u5EA6",
+                        onChange: (e) => {
+                          const val = e.target.value;
+                          setDefaultEfforts((prev) => {
+                            const next = { ...prev };
+                            if (val) next[model.id] = val;
+                            else delete next[model.id];
+                            return next;
+                          });
+                        },
+                        children: [
+                          /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("option", { value: "", children: "\u63A8\u7406: \u9ED8\u8BA4" }),
+                          (model.efforts?.length ? model.efforts : REASONING_EFFORTS.map((effort2) => effort2.id)).map((ef) => /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("option", { value: ef, children: [
+                            "\u63A8\u7406: ",
+                            EFFORT_LABELS[ef] || ef
+                          ] }, ef))
+                        ]
+                      }
+                    ),
+                    /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(
+                      "button",
+                      {
+                        type: "button",
+                        className: "dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm",
+                        disabled: !!busy,
+                        onClick: () => runAction("probe-" + model.id, async () => {
+                          const res = await apiFetch2("/models/probe", {
+                            method: "POST",
+                            body: JSON.stringify({ modelId: model.id, speedtest: false })
+                          });
+                          onUpdate(res.snapshot);
+                        }),
+                        children: "\u6D4B\u8BD5"
+                      }
+                    ),
+                    /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(
+                      "button",
+                      {
+                        type: "button",
+                        className: "dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm",
+                        disabled: !!busy,
+                        onClick: () => runAction("speed-" + model.id, async () => {
+                          const res = await apiFetch2("/models/probe", {
+                            method: "POST",
+                            body: JSON.stringify({ modelId: model.id, speedtest: true })
+                          });
+                          onUpdate(res.snapshot);
+                        }),
+                        children: "\u6D4B\u901F"
+                      }
+                    )
+                  ] })
+                ] }),
+                /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("div", { className: "dsm-codearts-model-details", children: /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "dsm-codearts-model-meta", children: [
+                  /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("span", { children: [
+                    "\u4E0A\u4E0B\u6587 ",
+                    fmtK(model.contextWindow)
+                  ] }),
+                  /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("span", { children: [
+                    "\u6700\u5927\u8F93\u51FA ",
+                    fmtK(model.maxTokens)
+                  ] }),
+                  model.description ? /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("span", { children: model.description }) : null
+                ] }) }),
+                probeText ? /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("p", { className: probe?.ok ? "dsm-codearts-probe-line dsm-codearts-probe-ok" : "dsm-codearts-probe-line dsm-codearts-probe-bad", children: probeText }) : null
+              ]
+            },
+            model.id
+          );
+        })
+      }
+    ),
     dirty ? /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "dsm-codearts-save-bar", children: [
       /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(
         "button",
@@ -1643,6 +1759,7 @@ function ModelsPanel(props) {
           className: "dsm-codearts-btn dsm-codearts-btn-outline",
           disabled: !!busy,
           onClick: () => {
+            setOrderedIds(serverOrderIds);
             setVisibleIds(snapshot.visibleModelIds);
             setImageIds(defaultImgIds);
             setDefaultEfforts(snapshot.capabilities.defaultEfforts);
@@ -1661,6 +1778,7 @@ function ModelsPanel(props) {
             const res = await apiFetch2("/models/save", {
               method: "POST",
               body: JSON.stringify({
+                modelOrder: orderedIds,
                 visibleModelIds: visibleIds,
                 imageModelIds: imageIds,
                 defaultEfforts,
@@ -1861,7 +1979,13 @@ var CODEARTS_CARD_CSS = [
   ".dsm-codearts-pop-row-zero{color:var(--dsw-alias-label-tertiary,#888);font-weight:500}",
   ".dsm-codearts-pop-bar{height:4px;border-radius:999px;background:rgba(127,127,127,.22);overflow:hidden}",
   ".dsm-codearts-pop-bar-fill{height:100%;border-radius:999px;transition:width .2s}",
-  ".dsm-codearts-pop-foot{margin-top:10px;padding-top:8px;border-top:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.2));display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 8px;font-size:11px;color:var(--dsw-alias-label-tertiary,#999)}"
+  ".dsm-codearts-pop-foot{margin-top:10px;padding-top:8px;border-top:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.2));display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 8px;font-size:11px;color:var(--dsw-alias-label-tertiary,#999)}",
+  ".dsm-codearts-model-row-dragging{opacity:.45}",
+  ".dsm-codearts-model-row-drop-before{box-shadow:inset 0 2px 0 var(--dsw-alias-brand-primary,#5686fe)}",
+  ".dsm-codearts-model-row-drop-after{box-shadow:inset 0 -2px 0 var(--dsw-alias-brand-primary,#5686fe)}",
+  ".dsm-codearts-drag-handle{display:inline-flex;align-items:center;justify-content:center;width:18px;height:22px;flex:none;cursor:grab;user-select:none;color:var(--dsw-alias-label-tertiary,#888);font-size:13px;line-height:1;letter-spacing:-1px;border-radius:4px}",
+  ".dsm-codearts-drag-handle:hover{color:var(--dsw-alias-label-primary,#e6e6e6);background:rgba(127,127,127,.14)}",
+  ".dsm-codearts-drag-handle:active{cursor:grabbing}"
 ].join("\n");
 
 // src/client/CodeArtsCard.tsx

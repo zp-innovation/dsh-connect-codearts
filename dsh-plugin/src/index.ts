@@ -11,6 +11,7 @@ import {
   REASONING_EFFORT_IDS,
   RESOURCE_URL,
   ROUTE_PREFIX,
+  sortModelsByOrder,
 } from './constants.js';
 import { logInfo, readFailures, readLogs, recordFailure } from './logger.js';
 import { readKeeperStatus, spawnKeeper, stopKeeper } from './keeper.js';
@@ -46,6 +47,7 @@ export const Config = z.object({
   credentialRefreshCapability: z.string().default('').description('Optional host capability name used to refresh CodeArts credentials').volatile(),
   shimToken: z.string().default('').description('Bearer token required by the loopback OpenAI-compatible shim').volatile(),
   visibleModelIds: z.array(z.string()).default([]).description('Explicit list of visible CodeArts model IDs').volatile(),
+  modelOrder: z.array(z.string()).default([]).description('Explicit display order of CodeArts model IDs').volatile(),
   visibleModelsExplicit: z.boolean().default(false).description('Whether visibleModelIds has been explicitly configured').volatile(),
   imageModelIds: z.array(z.string()).default([]).description('Model IDs with image input enabled').volatile(),
   imageSelectionExplicit: z.boolean().default(false).description('Whether imageModelIds has been explicitly configured').volatile(),
@@ -138,7 +140,7 @@ function capabilitiesFromConfig(cfg) {
 
 function toPublicModels(rawModels, caps) {
   const imageIds = caps.imageModelIds;
-  return (Array.isArray(rawModels) ? rawModels : []).map(model => {
+  return sortModelsByOrder(rawModels, caps.modelOrder).map(model => {
     const overrideCtx = caps.contextOverrides[model.id];
     const baseCtx = Number(model.contextWindow || 0);
     const contextWindow = typeof overrideCtx === 'number' && overrideCtx > 0
@@ -227,6 +229,7 @@ export function apply(ctx, initialConfig) {
       enabled: live.enabled !== false,
       visibleModelIds: Array.isArray(live.visibleModelIds) ? live.visibleModelIds.map(String) : [],
       visibleModelsExplicit: live.visibleModelsExplicit === true,
+      modelOrder: Array.isArray(live.modelOrder) ? live.modelOrder.map(String).filter(Boolean) : [],
       imageModelIds: Array.isArray(live.imageModelIds) ? live.imageModelIds.map(String) : [],
       imageSelectionExplicit: live.imageSelectionExplicit === true,
       defaultEfforts: capabilitiesFromConfig(live).defaultEfforts,
@@ -767,6 +770,9 @@ export function apply(ctx, initialConfig) {
             patch.visibleModelIds = body.visibleModelIds.map(String);
             patch.visibleModelsExplicit = true;
           }
+          if (Array.isArray(body.modelOrder)) {
+            patch.modelOrder = body.modelOrder.map(String).filter(Boolean);
+          }
           if (Array.isArray(body.imageModelIds)) {
             patch.imageModelIds = body.imageModelIds.map(String);
             patch.imageSelectionExplicit = true;
@@ -973,3 +979,5 @@ export {
   resolveDpopMaterial,
   tokenToCredential,
 } from './oauth.js';
+
+export { sortModelsByOrder } from './constants.js';
