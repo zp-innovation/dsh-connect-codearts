@@ -54,6 +54,23 @@ export function ComposerCreditsGate(props: {
   return <ComposerCredits position={position} onOpenSettings={onOpenSettings} />;
 }
 
+function formatCountdown(ms?: number | null): string {
+  if (!ms || !Number.isFinite(ms)) return '';
+  const diff = ms - Date.now();
+  if (diff <= 0) return '已过期';
+  const mins = Math.round(diff / 60_000);
+  if (mins < 60) return mins + 'm 后';
+  const hours = diff / 3_600_000;
+  if (hours < 24) return (Math.round(hours * 10) / 10) + 'h 后';
+  return Math.max(1, Math.round(hours / 24)) + 'd 后';
+}
+
+function formatShortDate(ms?: number | null): string {
+  if (!ms || !Number.isFinite(ms)) return '';
+  const d = new Date(ms);
+  return String(d.getMonth() + 1).padStart(2, '0') + '/' + String(d.getDate()).padStart(2, '0');
+}
+
 function ComposerCredits(props: { position: 'composer' | 'dock'; onOpenSettings?: () => boolean }) {
   const { position, onOpenSettings } = props;
   const [snap, setSnap] = useState<CodeArtsSnapshot | undefined>();
@@ -143,6 +160,10 @@ function ComposerCredits(props: { position: 'composer' | 'dock'; onOpenSettings?
   const multi = summary && summary.loadedCount > 1 ? summary.totalAvailable : undefined;
   const shown = multi ?? total;
   const valueText = typeof shown === 'number' && shown > 0 ? shown.toLocaleString() : '—';
+  const nearestExpMs = summary?.scheduleNearestExpireAt ?? summary?.nearestExpireAt ?? null;
+  const nearestAccId = summary?.scheduleNearestAccountId ?? summary?.nearestAccountId;
+  const nearestAccName = summary?.scheduleNearestAccountName ?? summary?.nearestAccountName;
+  const nearestBatchAmt = summary?.scheduleNearestBatchAmount ?? summary?.nearestBatchAmount;
 
   const switchTo = async (id: string) => {
     setBusy(true);
@@ -201,6 +222,14 @@ function ComposerCredits(props: { position: 'composer' | 'dock'; onOpenSettings?
             </div>
           </div>
 
+          {nearestExpMs ? (
+            <div className="dsm-codearts-composer-exp">
+              最先到期：{nearestAccName ? nearestAccName + ' · ' : ''}
+              {formatCountdown(nearestExpMs)} ({formatShortDate(nearestExpMs)})
+              {nearestBatchAmt ? ' · 约 ' + Math.round(nearestBatchAmt * 100) / 100 : ''}
+            </div>
+          ) : null}
+
           {snap?.accounts.length ? (
             <table className="dsm-codearts-composer-table">
               <thead>
@@ -210,27 +239,41 @@ function ComposerCredits(props: { position: 'composer' | 'dock'; onOpenSettings?
                 </tr>
               </thead>
               <tbody>
-                {snap.accounts.map(acc => (
-                  <tr key={acc.id}>
-                    <td>
-                      <button
-                        type="button"
-                        className="dsm-codearts-composer-switch"
-                        disabled={busy || acc.current}
-                        onClick={() => { void switchTo(acc.id); }}
-                      >
-                        <span
-                          className="dsm-codearts-dot"
-                          style={{ background: acc.current ? '#22a06b' : '#71717a' }}
-                        />
-                        <span>{acc.label} ({acc.accessKeyTail}){acc.current ? ' · 当前' : ''}</span>
-                      </button>
-                    </td>
-                    <td className="dsm-codearts-composer-num">
-                      {acc.credits ? acc.credits.available.toLocaleString() : '—'}
-                    </td>
-                  </tr>
-                ))}
+                {snap.accounts.map(acc => {
+                  const accExp = acc.credits?.scheduleExpireAt ?? acc.nearestExpireAt ?? null;
+                  const isFirstExp = Boolean(nearestAccId && acc.id === nearestAccId && accExp);
+                  return (
+                    <tr key={acc.id}>
+                      <td>
+                        <button
+                          type="button"
+                          className="dsm-codearts-composer-switch"
+                          disabled={busy || acc.current}
+                          onClick={() => { void switchTo(acc.id); }}
+                        >
+                          <span
+                            className="dsm-codearts-dot"
+                            style={{ background: acc.current ? '#22a06b' : '#71717a' }}
+                          />
+                          <span>
+                            {acc.label} ({acc.accessKeyTail})
+                            {acc.current ? ' · 当前' : ''}
+                            {isFirstExp ? ' · 最先到期' : ''}
+                          </span>
+                        </button>
+                        {accExp ? (
+                          <span className="dsm-codearts-composer-sub">
+                            到期 {formatCountdown(accExp)} ({formatShortDate(accExp)})
+                            {acc.expiringSoonAmount ? ' · 7日 ' + Math.round(acc.expiringSoonAmount * 100) / 100 : ''}
+                          </span>
+                        ) : null}
+                      </td>
+                      <td className="dsm-codearts-composer-num">
+                        {acc.credits ? acc.credits.available.toLocaleString() : '—'}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           ) : (

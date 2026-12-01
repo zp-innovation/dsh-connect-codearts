@@ -22,6 +22,75 @@ function formatNum(n?: number | null): string {
   return rounded.toLocaleString();
 }
 
+function formatCountdown(ms?: number | null): string {
+  if (!ms || !Number.isFinite(ms)) return '';
+  const diffMs = ms - Date.now();
+  if (diffMs <= 0) return '已过期';
+  const mins = Math.round(diffMs / 60_000);
+  if (mins < 60) return mins + ' 分钟后';
+  const hours = diffMs / 3_600_000;
+  if (hours < 24) return (Math.round(hours * 10) / 10) + ' 小时后';
+  const days = Math.round(hours / 24);
+  return days + ' 天后';
+}
+
+interface ExpiringQueueItem {
+  key: string;
+  accountId: string;
+  accountLabel: string;
+  accessKeyTail: string;
+  current: boolean;
+  batchName: string;
+  remain: number;
+  expireAt: number;
+  within7d: boolean;
+  estimated: boolean;
+}
+
+function buildExpiringQueue(accounts: CodeArtsPublicAccount[]): ExpiringQueueItem[] {
+  const items: ExpiringQueueItem[] = [];
+  for (const acc of accounts) {
+    const batches = acc.batches?.length ? acc.batches : acc.credits?.batches;
+    if (batches && batches.length > 0) {
+      for (let i = 0; i < batches.length; i += 1) {
+        const b = batches[i];
+        if (!b.expireAt || !Number.isFinite(b.expireAt) || b.remain <= 0) continue;
+        items.push({
+          key: acc.id + ':' + b.name + ':' + b.expireAt + ':' + i,
+          accountId: acc.id,
+          accountLabel: acc.label,
+          accessKeyTail: acc.accessKeyTail,
+          current: acc.current,
+          batchName: b.name || '积分批次',
+          remain: b.remain,
+          expireAt: b.expireAt,
+          within7d: Boolean(b.within7d),
+          estimated: Boolean(b.estimated),
+        });
+      }
+      continue;
+    }
+    const exp = acc.credits?.scheduleExpireAt ?? acc.nearestExpireAt;
+    const amt = acc.nearestBatchAmount ?? acc.credits?.nearestBatchAmount ?? acc.credits?.available ?? 0;
+    if (exp && Number.isFinite(exp) && amt > 0) {
+      items.push({
+        key: acc.id + ':fallback:' + exp,
+        accountId: acc.id,
+        accountLabel: acc.label,
+        accessKeyTail: acc.accessKeyTail,
+        current: acc.current,
+        batchName: acc.credits?.planName || '账号积分',
+        remain: amt,
+        expireAt: exp,
+        within7d: Boolean(acc.expiringSoonAmount && acc.expiringSoonAmount > 0),
+        estimated: false,
+      });
+    }
+  }
+  items.sort((a, b) => a.expireAt - b.expireAt || b.remain - a.remain || a.accountId.localeCompare(b.accountId));
+  return items;
+}
+
 function formatRelativeTtl(expiresAt?: number): string {
   if (!expiresAt || !Number.isFinite(expiresAt)) return '未知';
   const diffMs = expiresAt - Date.now();
@@ -145,6 +214,7 @@ export function AccountPanel(props: {
   const [notice, setNotice] = useState<string | undefined>();
 
   const [openCreditsId, setOpenCreditsId] = useState<string | null>(null);
+  const [showAllQueue, setShowAllQueue] = useState(false);
   const [popoverPos, setPopoverPos] = useState<{ left: number; top: number } | null>(null);
   const triggerRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const popoverRef = useRef<HTMLDivElement | null>(null);
@@ -259,11 +329,13 @@ export function AccountPanel(props: {
   const pool = snapshot.pool;
   const poolEnabled = snapshot.capabilities.poolFailoverEnabled;
   const poolStrategy = snapshot.capabilities.poolRotationStrategy ?? 'priority';
+  const poolPrioritizeExpiring = Boolean(snapshot.capabilities.poolPrioritizeExpiring ?? pool?.prioritizeExpiring);
   const signableAccounts = snapshot.accounts.filter(a => a.loginType !== 'web-cookie');
 
   const savePoolPatch = async (patch: {
     poolFailoverEnabled?: boolean;
     poolRotationStrategy?: 'priority' | 'round-robin';
+    poolPrioritizeExpiring?: boolean;
     poolOrder?: string[];
     poolExcludedIds?: string[];
   }, msg: string) => {
@@ -305,6 +377,30 @@ export function AccountPanel(props: {
   const totalExpiring7d = summary
     ? summary.totalExpiring7d
     : snapshot.accounts.reduce((acc, a) => acc + (a.credits?.expiring7dAmount ?? 0), 0);
+  const nearestExpMs = summary?.scheduleNearestExpireAt ?? summary?.nearestExpireAt ?? pool?.nearestExpireAt ?? null;
+  const nearestAccId = summary?.scheduleNearestAccountId ?? summary?.nearestAccountId ?? pool?.nearestAccountId;
+  const nearestAccName = summary?.scheduleNearestAccountName ?? summary?.nearestAccountName;
+  const nearestBatchAmt = summary?.scheduleNearestBatchAmount ?? summary?.nearestBatchAmount;
+  const expiringQueue = buildExpiringQueue(snapshot.accounts);
+  const visibleQueue = showAllQueue ? expiringQueue : expiringQueue.slice(0, 4);
+
+  const sortPoolByExpiry = async () => {
+    const ordered = [...signableAccounts].sort((a, b) => {
+      const aAvail = a.credits?.available ?? 0;
+      const bAvail = b.credits?.available ?? 0;
+      const aHas = aAvail > 0 ? 0 : 1;
+      const bHas = bAvail > 0 ? 0 : 1;
+      if (aHas !== bHas) return aHas - bHas;
+      const aExp = a.credits?.scheduleExpireAt ?? a.nearestExpireAt ?? Number.POSITIVE_INFINITY;
+      const bExp = b.credits?.scheduleExpireAt ?? b.nearestExpireAt ?? Number.POSITIVE_INFINITY;
+      if (aExp !== bExp) return aExp - bExp;
+      return bAvail - aAvail;
+    }).map(a => a.id);
+    await savePoolPatch(
+      { poolFailoverEnabled: true, poolPrioritizeExpiring: true, poolOrder: ordered },
+      '已按积分到期先后重排账号池优先级',
+    );
+  };
 
   return (
     <div className="dsm-codearts-panel-stack">
@@ -324,6 +420,12 @@ export function AccountPanel(props: {
                 {totalExpiring7d > 0 ? (
                   <span className="dsm-codearts-badge dsm-codearts-badge-amber">
                     即将过期 {formatNum(totalExpiring7d)}
+                  </span>
+                ) : null}
+                {nearestExpMs ? (
+                  <span className="dsm-codearts-badge dsm-codearts-badge-amber" title={'最先到期时刻：' + formatExpire(nearestExpMs)}>
+                    最近到期：{nearestAccName ? nearestAccName + ' · ' : ''}{formatCountdown(nearestExpMs)} ({formatExpire(nearestExpMs)})
+                    {nearestBatchAmt ? ' · ' + formatNum(nearestBatchAmt) : ''}
                   </span>
                 ) : null}
               </>
@@ -397,6 +499,20 @@ export function AccountPanel(props: {
                   轮换
                 </button>
               </div>
+              <label className="dsm-codearts-row" style={{ gap: 6, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={poolPrioritizeExpiring}
+                  disabled={!!busy}
+                  onChange={e => {
+                    void savePoolPatch(
+                      { poolFailoverEnabled: true, poolPrioritizeExpiring: e.target.checked },
+                      e.target.checked ? '已启用：优先消耗最先到期积分的账号' : '已关闭优先消耗最先到期积分',
+                    );
+                  }}
+                />
+                <span>优先消耗最先到期积分的账号</span>
+              </label>
               {pool ? (
                 <span className="dsm-codearts-sub">
                   可用 {pool.healthyCount}/{pool.totalMembers}
@@ -410,6 +526,16 @@ export function AccountPanel(props: {
               ) : null}
             </div>
             <div className="dsm-codearts-pool-right">
+              {signableAccounts.length > 1 ? (
+                <button
+                  type="button"
+                  className="dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm"
+                  disabled={!!busy}
+                  onClick={() => { void sortPoolByExpiry(); }}
+                >
+                  按到期顺序排
+                </button>
+              ) : null}
               <button
                 type="button"
                 className="dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm"
@@ -454,6 +580,8 @@ export function AccountPanel(props: {
               const signIdx = signableAccounts.findIndex(a => a.id === acc.id);
               const accCredits = acc.credits ?? (acc.current ? snapshot.credits : undefined);
               const accCreditsErr = acc.creditsError ?? (acc.current ? snapshot.creditsError : undefined);
+              const accExpMs = accCredits?.scheduleExpireAt ?? acc.nearestExpireAt ?? null;
+              const isFirstExpiry = Boolean(nearestAccId && acc.id === nearestAccId && accExpMs);
               const isPopOpen = openCreditsId === acc.id;
               return (
                 <div
@@ -490,7 +618,16 @@ export function AccountPanel(props: {
                     {poolEnabled && pBadge ? (
                       <span className={pBadge.cls} title={pBadge.title}>{pBadge.text}</span>
                     ) : null}
-                    <span className="dsm-codearts-acc-ttl" title={acc.expiresAt ? '过期时间：' + formatExpire(acc.expiresAt) : undefined}>
+                    {isFirstExpiry ? (
+                      <span className="dsm-codearts-badge dsm-codearts-badge-amber">最先到期</span>
+                    ) : null}
+                    {accExpMs ? (
+                      <span className="dsm-codearts-acc-ttl" title={'最早积分到期：' + formatExpire(accExpMs)}>
+                        {acc.expiringSoonAmount ? '7日 ' + formatNum(acc.expiringSoonAmount) + ' · ' : '积分到期 '}
+                        {formatCountdown(accExpMs)} ({formatExpire(accExpMs)})
+                      </span>
+                    ) : null}
+                    <span className="dsm-codearts-acc-ttl" title={acc.expiresAt ? 'Access 过期时间：' + formatExpire(acc.expiresAt) : undefined}>
                       Access {formatRelativeTtl(acc.expiresAt)}
                     </span>
                   </div>
@@ -649,6 +786,20 @@ export function AccountPanel(props: {
                   })}
                 </div>
 
+                {popCredits.batches && popCredits.batches.length > 0 ? (
+                  <div className="dsm-codearts-pop-batches">
+                    <div className="dsm-codearts-pop-sec" style={{ marginBottom: 2 }}>到期排期</div>
+                    {popCredits.batches.slice(0, 4).map((b, i) => (
+                      <div key={b.name + ':' + b.expireAt + ':' + i} className="dsm-codearts-pop-batch-row">
+                        <span>{b.name}{b.estimated ? ' (估算)' : ''}</span>
+                        <span>
+                          {formatNum(b.remain)} · {formatCountdown(b.expireAt)} ({formatExpire(b.expireAt)})
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+
                 {(popCredits.expiring7dAmount || popCredits.resetDate || popCredits.planName) ? (
                   <div className="dsm-codearts-pop-foot">
                     <span>
@@ -667,6 +818,69 @@ export function AccountPanel(props: {
           })(),
           document.body,
         )}
+
+        {expiringQueue.length > 0 ? (
+          <div className="dsm-codearts-exp-queue">
+            <div className="dsm-codearts-exp-queue-head">
+              <span className="dsm-codearts-exp-queue-title">
+                到期排期队列（按到期先后 · {expiringQueue.length} 批）
+              </span>
+              {expiringQueue.length > 4 ? (
+                <button
+                  type="button"
+                  className="dsm-codearts-exp-toggle"
+                  onClick={() => setShowAllQueue(!showAllQueue)}
+                >
+                  {showAllQueue ? '收起' : '展开全部 (' + expiringQueue.length + ')'}
+                </button>
+              ) : null}
+            </div>
+            <div className="dsm-codearts-exp-queue-list">
+              {visibleQueue.map((item, qIdx) => (
+                <div key={item.key} className="dsm-codearts-exp-queue-item">
+                  <div className="dsm-codearts-exp-queue-main">
+                    <span className="dsm-codearts-acc-idx">#{qIdx + 1}</span>
+                    <span style={{ fontWeight: 600 }}>{item.accountLabel}</span>
+                    <span className="dsm-codearts-code">({item.accessKeyTail})</span>
+                    <span>· {item.batchName}</span>
+                    {qIdx === 0 ? (
+                      <span className="dsm-codearts-badge dsm-codearts-badge-amber">最先到期</span>
+                    ) : null}
+                    {item.within7d ? (
+                      <span className="dsm-codearts-badge dsm-codearts-badge-red">7日内</span>
+                    ) : null}
+                    {item.estimated ? (
+                      <span className="dsm-codearts-badge dsm-codearts-badge-gray">估算</span>
+                    ) : null}
+                  </div>
+                  <div className="dsm-codearts-exp-queue-meta">
+                    <span style={{ fontWeight: 600, color: 'var(--dsw-alias-label-primary,#e6e6e6)' }}>
+                      剩 {formatNum(item.remain)}
+                    </span>
+                    <span>
+                      {formatCountdown(item.expireAt)} ({formatExpire(item.expireAt)})
+                    </span>
+                    <button
+                      type="button"
+                      className="dsm-codearts-btn dsm-codearts-btn-outline dsm-codearts-btn-sm"
+                      disabled={!!busy || item.current}
+                      onClick={() => runAction('queue-select-' + item.accountId, async () => {
+                        const res = await apiFetch<{ snapshot: CodeArtsSnapshot }>('/accounts/select', {
+                          method: 'POST',
+                          body: JSON.stringify({ id: item.accountId }),
+                        });
+                        onUpdate(res.snapshot);
+                        return '已设为主用账号：' + item.accountLabel;
+                      })}
+                    >
+                      {item.current ? '当前主号' : '设为主号'}
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : null}
       </section>
 
       <section className="dsm-codearts-section">

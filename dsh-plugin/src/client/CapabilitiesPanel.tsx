@@ -18,6 +18,7 @@ export function CapabilitiesPanel(props: {
   const [stripHarnessIdentity, setStripHarnessIdentity] = useState(caps.stripHarnessIdentity);
   const [poolFailoverEnabled, setPoolFailoverEnabled] = useState(caps.poolFailoverEnabled);
   const [poolRotationStrategy, setPoolRotationStrategy] = useState<'priority' | 'round-robin'>(caps.poolRotationStrategy ?? 'priority');
+  const [poolPrioritizeExpiring, setPoolPrioritizeExpiring] = useState(Boolean(caps.poolPrioritizeExpiring));
   const [autoClaim, setAutoClaim] = useState(caps.autoClaim);
   const [keepAliveDaemon, setKeepAliveDaemon] = useState(caps.keepAliveDaemon);
   const [baseUrl, setBaseUrl] = useState(caps.baseUrl);
@@ -40,6 +41,7 @@ export function CapabilitiesPanel(props: {
     setStripHarnessIdentity(caps.stripHarnessIdentity);
     setPoolFailoverEnabled(caps.poolFailoverEnabled);
     setPoolRotationStrategy(caps.poolRotationStrategy ?? 'priority');
+    setPoolPrioritizeExpiring(Boolean(caps.poolPrioritizeExpiring));
     setAutoClaim(caps.autoClaim);
     setKeepAliveDaemon(caps.keepAliveDaemon);
     setBaseUrl(caps.baseUrl);
@@ -86,6 +88,7 @@ export function CapabilitiesPanel(props: {
           stripHarnessIdentity,
           poolFailoverEnabled,
           poolRotationStrategy,
+          poolPrioritizeExpiring,
           autoClaim,
           keepAliveDaemon,
           baseUrl,
@@ -215,6 +218,18 @@ export function CapabilitiesPanel(props: {
               <option value="round-robin">健康账号轮换（Round-Robin）</option>
             </select>
           </div>
+
+          <label className="dsm-codearts-pref">
+            <input
+              type="checkbox"
+              checked={poolPrioritizeExpiring}
+              onChange={e => setPoolPrioritizeExpiring(e.target.checked)}
+            />
+            <span className="dsm-codearts-pref-copy">
+              <span className="dsm-codearts-pref-label">优先消耗最先到期积分的账号（poolPrioritizeExpiring）</span>
+              <span className="dsm-codearts-pref-hint">启用后按各账号最早积分到期时间升序调度，避免即将到期的 7 日或周期积分过期浪费。</span>
+            </span>
+          </label>
 
           <label className="dsm-codearts-pref">
             <input

@@ -567,4 +567,147 @@ for (const label of ['总积分', '积分', '套餐积分', '基础包积分', '
   }
 }
 
+
+// Credit expiry scheduling (by earliest expireAt, AutoClaw pattern)
+{
+  const { CodeArtsPool, CodeArtsUpstreamClient } = await import('../lib/index.js');
+  const baseNow = 1_764_590_000_000;
+  const savedFetch = globalThis.fetch;
+  try {
+    const client = new CodeArtsUpstreamClient({ get: () => cred }, { clockNow: () => baseNow });
+    const endDateStr = new Date(baseNow + 20 * 86400000).toISOString().slice(0, 10);
+    const usageA = {
+      available: 400,
+      availableView: '400',
+      planName: 'Pro',
+      totalCredit: 500,
+      usedCredit: 100,
+      resetDate: endDateStr,
+      source: 'statistics',
+      credits: [
+        { name: '7日即将到期积分', remain: 80, startAt: baseNow, expireAt: baseNow + 2 * 86400000, total: 80, used: 0, unit: 'credits' },
+      ],
+      sources: [],
+      wallets: [],
+    };
+    const rowsA = client.creditRows({
+      end_date: endDateStr,
+      package_credit_remain: 400,
+      package_credit_expiring_amount: 80,
+      metrics: [{ name: 'usageBasicPackageCredit', show: true, package_credit_remain: 400, package_credit_amount: 500, package_credit_used: 100 }],
+    }, baseNow);
+    assert.equal(rowsA.length, 2);
+    const soonRow = rowsA.find(r => r.name === '即将到期积分');
+    assert.ok(soonRow, 'expected 7-day expiring row');
+    assert.equal(soonRow.expireAt, baseNow + 7 * 86400000 - 60000);
+
+    // usageForAllAccounts picks earliest scheduleExpireAt and breaks estimated 10s ties by expiringAmount
+    const acc1 = { id: 'exp-1', userName: 'Early', accessKeyId: 'AK1', secretAccessKey: 'SK1', expiresAt: baseNow + 3600000 };
+    const acc2 = { id: 'exp-2', userName: 'Later', accessKeyId: 'AK2', secretAccessKey: 'SK2', expiresAt: baseNow + 3600000 };
+    const acc3 = { id: 'exp-3', userName: 'Zero', accessKeyId: 'AK3', secretAccessKey: 'SK3', expiresAt: baseNow + 3600000 };
+    const fakeStore = {
+      accounts: [acc2, acc1, acc3],
+      cooldownUntil: new Map(),
+      usedStreak: new Map(),
+      getActiveId: () => 'exp-2',
+      canRefresh: () => false,
+      ensure: async (id) => fakeStore.accounts.find(a => a.id === id),
+    };
+    const fakeClient = new CodeArtsUpstreamClient(fakeStore, { clockNow: () => baseNow });
+    const statsByAk = new Map([
+      ['AK1', {
+        end_date: new Date(baseNow + 20 * 86400000).toISOString().slice(0, 10),
+        package_credit_remain: 400,
+        package_credit_expiring_amount: 80,
+        creditBatches: [{ name: '7日活动积分', remain: 80, expireAt: baseNow + 2 * 86400000 }],
+        metrics: [{ name: 'usageBasicPackageCredit', show: true, package_credit_remain: 400, package_credit_amount: 500, package_credit_used: 100 }],
+      }],
+      ['AK2', {
+        end_date: new Date(baseNow + 15 * 86400000).toISOString().slice(0, 10),
+        package_credit_remain: 900,
+        package_credit_expiring_amount: 0,
+        metrics: [{ name: 'usageBasicPackageCredit', show: true, package_credit_remain: 900, package_credit_amount: 1000, package_credit_used: 100 }],
+      }],
+      ['AK3', {
+        end_date: new Date(baseNow + 5 * 86400000).toISOString().slice(0, 10),
+        package_credit_remain: 0,
+        package_credit_expiring_amount: 0,
+        metrics: [{ name: 'usageBasicPackageCredit', show: true, package_credit_remain: 0, package_credit_amount: 100, package_credit_used: 100 }],
+      }],
+    ]);
+    fakeClient.signedFetch = async (_path, _init, opts) => {
+      const ak = opts?.credential?.accessKeyId;
+      return new Response(JSON.stringify(statsByAk.get(ak) ?? {}), { status: 200 });
+    };
+    const allRes = await fakeClient.usageForAllAccounts(true);
+    assert.equal(allRes.summary.scheduleNearestAccountId, 'exp-1');
+    assert.equal(allRes.summary.scheduleNearestExpireAt, baseNow + 2 * 86400000);
+    assert.equal(allRes.summary.nearestAccountId, 'exp-1');
+
+    // Pool prioritizeExpiring sorts positive credits by earliest scheduleExpireAt, zero-credit last
+    const cfg = {
+      poolFailoverEnabled: true,
+      poolRotationStrategy: 'priority',
+      poolPrioritizeExpiring: true,
+      poolOrder: ['exp-2', 'exp-3', 'exp-1'],
+      poolExcludedIds: [],
+    };
+    const pool = new CodeArtsPool({ store: fakeStore, client: fakeClient, getPoolConfig: () => cfg, clockNow: () => baseNow });
+    assert.deepEqual(pool.selectCandidates({ modelId: 'GLM-5.2' }).map(a => a.id), ['exp-1', 'exp-2', 'exp-3']);
+    assert.equal(pool.summary().prioritizeExpiring, true);
+    assert.equal(pool.summary().nearestAccountId, 'exp-1');
+
+    // Estimated 10s tie-breaker prefers larger expiring batch amount (120 > 80)
+    fakeClient.usageCache.set('exp-1', {
+      atMs: baseNow,
+      credits: {
+        ...fakeClient.getCachedUsage('exp-1').credits,
+        scheduleExpireAt: baseNow + 7 * 86400000 - 60000,
+        nearestExpireAt: baseNow + 7 * 86400000 - 60000,
+        expiring7dAmount: 80,
+        nearestBatchAmount: 80,
+        batches: [{ name: '7日到期', remain: 80, expireAt: baseNow + 7 * 86400000 - 60000, within7d: true, estimated: true }],
+      },
+    });
+    fakeClient.usageCache.set('exp-2', {
+      atMs: baseNow,
+      credits: {
+        ...fakeClient.getCachedUsage('exp-2').credits,
+        scheduleExpireAt: baseNow + 7 * 86400000 - 59990,
+        nearestExpireAt: baseNow + 7 * 86400000 - 59990,
+        expiring7dAmount: 120,
+        nearestBatchAmount: 120,
+        batches: [{ name: '7日到期', remain: 120, expireAt: baseNow + 7 * 86400000 - 59990, within7d: true, estimated: true }],
+      },
+    });
+    assert.deepEqual(pool.selectCandidates({ modelId: 'GLM-5.2' }).map(a => a.id), ['exp-2', 'exp-1', 'exp-3']);
+    assert.equal(pool.summary().nearestAccountId, 'exp-2');
+
+    // Turning off prioritizeExpiring restores poolOrder priority
+    cfg.poolPrioritizeExpiring = false;
+    assert.deepEqual(pool.selectCandidates({ modelId: 'GLM-5.2' }).map(a => a.id), ['exp-2', 'exp-3', 'exp-1']);
+    pool.syncUsage('exp-3', fakeClient.getCachedUsage('exp-3').credits);
+    assert.deepEqual(pool.selectCandidates({ modelId: 'GLM-5.2' }).map(a => a.id), ['exp-2', 'exp-1', 'exp-3']);
+    cfg.poolOrder = ['exp-1', 'exp-2', 'exp-3'];
+    assert.deepEqual(pool.selectCandidates({ modelId: 'GLM-5.2' }).map(a => a.id), ['exp-1', 'exp-2', 'exp-3']);
+    cfg.poolPrioritizeExpiring = true;
+    // Now with prioritizeExpiring=true, exp-2 (120 expiring) beats exp-1 (80 expiring) despite poolOrder
+    assert.deepEqual(pool.selectCandidates({ modelId: 'GLM-5.2' }).map(a => a.id), ['exp-2', 'exp-1', 'exp-3']);
+
+  } finally {
+    globalThis.fetch = savedFetch;
+  }
+
+  // Client UI wiring for expiry scheduling
+  const accUi = readFileSync(resolve(base, 'src/client/AccountPanel.tsx'), 'utf8');
+  const compUi = readFileSync(resolve(base, 'src/client/ComposerCredits.tsx'), 'utf8');
+  const capUi = readFileSync(resolve(base, 'src/client/CapabilitiesPanel.tsx'), 'utf8');
+  assert.doesNotMatch(accUi, /<select[s>]/);
+  for (const label of ['优先消耗最先到期积分的账号', '按到期顺序排', '到期排期队列', '最先到期']) {
+    assert.ok(accUi.includes(label), 'missing AccountPanel expiry UI: ' + label);
+  }
+  assert.ok(compUi.includes('最先到期'), 'missing ComposerCredits expiry UI');
+  assert.ok(capUi.includes('poolPrioritizeExpiring'), 'missing CapabilitiesPanel poolPrioritizeExpiring');
+}
+
 console.log('dsh-connect-codearts static and behavioral checks passed');

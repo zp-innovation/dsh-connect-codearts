@@ -3248,9 +3248,41 @@ var CodeArtsPool = class {
     return {
       enabled: raw.poolFailoverEnabled === true,
       strategy: raw.poolRotationStrategy === "round-robin" ? "round-robin" : "priority",
+      prioritizeExpiring: raw.poolPrioritizeExpiring === true,
       order: Array.isArray(raw.poolOrder) ? raw.poolOrder.map(String).filter(Boolean) : [],
       excludedIds: new Set(Array.isArray(raw.poolExcludedIds) ? raw.poolExcludedIds.map(String).filter(Boolean) : [])
     };
+  }
+  accountExpiryInfo(acc) {
+    const id = accountIdOf(acc);
+    const credits = acc?.credits ?? this.client?.getCachedUsage?.(id)?.credits;
+    if (!credits) {
+      return { hasPositiveCredits: true, expireAt: null, expiringAmount: 0, estimated: false };
+    }
+    const available = Number(credits.available ?? 0);
+    const hasPositiveCredits = available > 0;
+    const expireAt = typeof credits.scheduleExpireAt === "number" && credits.scheduleExpireAt > 0 ? credits.scheduleExpireAt : typeof credits.nearestExpireAt === "number" && credits.nearestExpireAt > 0 ? credits.nearestExpireAt : typeof credits.resetExpireAt === "number" && credits.resetExpireAt > 0 ? credits.resetExpireAt : null;
+    const expiringAmount = Number(credits.nearestBatchAmount ?? credits.expiring7dAmount ?? available ?? 0);
+    const estimated = Boolean(credits.batches?.[0]?.estimated);
+    return { hasPositiveCredits, expireAt, expiringAmount, estimated };
+  }
+  /** 比较两个账号的积分到期紧迫度：有正积分优先，到期时间越早越前，估算 10s 容差内按即将到期金额大者优先。 */
+  compareExpiryInfo(infoA, infoB) {
+    if (infoA.hasPositiveCredits !== infoB.hasPositiveCredits) {
+      return infoA.hasPositiveCredits ? -1 : 1;
+    }
+    if (infoA.expireAt !== null && infoB.expireAt !== null) {
+      if (infoA.estimated && infoB.estimated && Math.abs(infoA.expireAt - infoB.expireAt) <= 1e4) {
+        if (infoA.expiringAmount !== infoB.expiringAmount) return infoB.expiringAmount - infoA.expiringAmount;
+        return 0;
+      }
+      if (infoA.expireAt !== infoB.expireAt) return infoA.expireAt - infoB.expireAt;
+      if (infoA.expiringAmount !== infoB.expiringAmount) return infoB.expiringAmount - infoA.expiringAmount;
+      return 0;
+    }
+    if (infoA.expireAt !== null) return -1;
+    if (infoB.expireAt !== null) return 1;
+    return 0;
   }
   /** 将最新积分/套餐状态同步入池状态（积分耗尽标记 out-of-credit，恢复即解除）。 */
   syncUsage(accountId, usage) {
@@ -3402,9 +3434,18 @@ var CodeArtsPool = class {
         if (!expired || !acc.needsRelogin) rejected.push(entry);
       }
     }
-    cooling.sort((a, b) => (a.ev.cooldownUntilMs ?? 0) - (b.ev.cooldownUntilMs ?? 0));
+    if (cfg.prioritizeExpiring) {
+      const byExpiry = (a, b) => this.compareExpiryInfo(this.accountExpiryInfo(a.acc), this.accountExpiryInfo(b.acc));
+      healthy.sort(byExpiry);
+      cooling.sort((a, b) => {
+        const cmp = byExpiry(a, b);
+        return cmp !== 0 ? cmp : (a.ev.cooldownUntilMs ?? 0) - (b.ev.cooldownUntilMs ?? 0);
+      });
+    } else {
+      cooling.sort((a, b) => (a.ev.cooldownUntilMs ?? 0) - (b.ev.cooldownUntilMs ?? 0));
+    }
     let orderedHealthy = healthy.map((e) => e.acc);
-    if (cfg.strategy === "round-robin" && !options.skipRotation && orderedHealthy.length > 1) {
+    if (!cfg.prioritizeExpiring && cfg.strategy === "round-robin" && !options.skipRotation && orderedHealthy.length > 1) {
       const start = (this.rrCursor % orderedHealthy.length + orderedHealthy.length) % orderedHealthy.length;
       if (start > 0) this.rotationCount += 1;
       orderedHealthy = [...orderedHealthy.slice(start), ...orderedHealthy.slice(0, start)];
@@ -3584,6 +3625,8 @@ var CodeArtsPool = class {
       }
       const rt = this.runtimeByAccount.get(pub.id);
       const ev = this.evaluateAccount(rawAcc);
+      const credits = pub.credits ?? this.client?.getCachedUsage?.(pub.id)?.credits;
+      const expiry = this.accountExpiryInfo({ ...rawAcc, credits });
       return {
         ...pub,
         poolIncluded: !cfg.excludedIds.has(pub.id),
@@ -3594,7 +3637,11 @@ var CodeArtsPool = class {
         poolFailures: rt?.consecutiveFailures ?? 0,
         poolSuccesses: rt?.successes ?? 0,
         poolLastUsedAt: rt?.lastAttemptAtMs ?? null,
-        poolLastError: rt?.lastError ?? null
+        poolLastError: rt?.lastError ?? null,
+        ...credits?.expiring7dAmount !== void 0 ? { expiringSoonAmount: credits.expiring7dAmount } : {},
+        ...expiry.expireAt !== null ? { nearestExpireAt: expiry.expireAt } : { nearestExpireAt: null },
+        ...credits?.nearestBatchAmount !== void 0 ? { nearestBatchAmount: credits.nearestBatchAmount } : {},
+        ...Array.isArray(credits?.batches) ? { batches: credits.batches } : {}
       };
     });
   }
@@ -3620,9 +3667,27 @@ var CodeArtsPool = class {
     }
     const preview = this.selectCandidates({ poolConfig: cfg, advanceCursor: false });
     const nextAccountId = preview[0] ? accountIdOf(preview[0]) : void 0;
+    let nearestExpireAt = null;
+    let nearestAccountId;
+    let nearestInfo = null;
+    for (const acc of ordered) {
+      const id = accountIdOf(acc);
+      if (cfg.excludedIds.has(id)) continue;
+      const info = this.accountExpiryInfo(acc);
+      if (info.hasPositiveCredits && info.expireAt !== null) {
+        if (!nearestInfo || this.compareExpiryInfo(info, nearestInfo) < 0) {
+          nearestInfo = info;
+          nearestExpireAt = info.expireAt;
+          nearestAccountId = id;
+        }
+      }
+    }
     return {
       enabled: cfg.enabled,
       strategy: cfg.strategy,
+      prioritizeExpiring: cfg.prioritizeExpiring,
+      nearestExpireAt,
+      ...nearestAccountId ? { nearestAccountId } : {},
       totalMembers: Math.max(0, ordered.length - excludedCount),
       healthyCount,
       coolingCount,
@@ -4096,8 +4161,8 @@ var CodeArtsUpstreamClient = class {
     } catch {
     }
   }
-  creditRows(root) {
-    const now = this.clockNow();
+  creditRows(root, nowOverride) {
+    const now = nowOverride ?? this.clockNow();
     const rows = [];
     const seen = /* @__PURE__ */ new Set();
     const add = (name2, remain, total, used, expireAt, unit = "\u79EF\u5206") => {
@@ -4211,7 +4276,7 @@ var CodeArtsUpstreamClient = class {
   async usage(options = {}) {
     const credential = options.credential ?? await this.store.ensure(options.accountId);
     const accountId = credential.id || identityOf(credential);
-    const now = this.clockNow();
+    const now = options.clockNow ?? this.clockNow();
     const cached = this.usageCache.get(accountId);
     if (!options.force && cached && now - cached.atMs < CREDIT_CACHE_TTL_MS && cached.credits) {
       return cached.credits;
@@ -4226,7 +4291,7 @@ var CodeArtsUpstreamClient = class {
     }
     const data = await this.readJsonResponse(response);
     const root = data?.data ?? data ?? {};
-    const credits = this.creditRows(root);
+    const credits = this.creditRows(root, now);
     const metrics = asArray(root.metrics);
     const totalMetric = metrics.find((m) => m?.name === "usageTotalPackageCredit" || m?.key === "package_credit_remain");
     const tokenMetric = metrics.find((m) => m?.name === "usageTokenChatMessages");
@@ -4286,6 +4351,77 @@ var CodeArtsUpstreamClient = class {
       metricExpiring
     );
     const nearestExpireAt = expiringRows.length ? Math.min(...expiringRows.map((r) => r.expireAt)) : null;
+    const rawResetMs = parseDateMs(firstDefined(root.end_date, root.endDate, root.subscription?.endDate, root.subscription?.end_date, pkg?.end_time));
+    const resetExpireAt = rawResetMs && rawResetMs > now ? rawResetMs : null;
+    const batches = [];
+    for (const batch of asArray(root.creditBatches ?? root.credit_batches ?? root.batches ?? root.data?.creditBatches)) {
+      const remain = finiteNumber2(firstDefined(batch?.remain, batch?.amount, batch?.balance));
+      const expireAt = parseDateMs(firstDefined(batch?.expireAt, batch?.expire_at, batch?.endDate, batch?.end_date));
+      if (remain > 0 && expireAt && expireAt > now) {
+        batches.push({
+          name: String(firstDefined(batch?.name, batch?.title, "\u79EF\u5206\u6279\u6B21")),
+          remain: Math.round(remain * 100) / 100,
+          expireAt,
+          within7d: expireAt <= now + CREDIT_WINDOW_MS,
+          estimated: false,
+          unit: String(firstDefined(batch?.unit, "\u79EF\u5206"))
+        });
+      }
+    }
+    if (batches.length === 0) {
+      let est7dSum = 0;
+      for (const row of credits) {
+        if (typeof row.expireAt === "number" && row.expireAt > now && row.remain > 0) {
+          const isEstimated = row.name === "\u5373\u5C06\u5230\u671F\u79EF\u5206";
+          if (isEstimated) est7dSum += row.remain;
+          batches.push({
+            name: row.name,
+            remain: Math.round(row.remain * 100) / 100,
+            expireAt: row.expireAt,
+            within7d: row.expireAt <= now + CREDIT_WINDOW_MS,
+            estimated: isEstimated,
+            unit: row.unit || "\u79EF\u5206"
+          });
+        }
+      }
+      if (resetExpireAt && resetExpireAt > now + CREDIT_WINDOW_MS) {
+        let addedNon7d = false;
+        for (const row of credits) {
+          if (row.expireAt || !(row.remain > 0)) continue;
+          let rem = row.remain;
+          if (row.name === "\u8D60\u9001\u79EF\u5206" && est7dSum > 0) {
+            rem = Math.max(0, rem - est7dSum);
+            est7dSum = 0;
+          }
+          if (rem > 5e-3) {
+            addedNon7d = true;
+            batches.push({
+              name: row.name,
+              remain: Math.round(rem * 100) / 100,
+              expireAt: resetExpireAt,
+              within7d: false,
+              estimated: false,
+              unit: row.unit || "\u79EF\u5206"
+            });
+          }
+        }
+        if (!addedNon7d && available > est7dSum + 5e-3) {
+          batches.push({
+            name: (planName || "\u5957\u9910") + "\u79EF\u5206",
+            remain: Math.round((available - est7dSum) * 100) / 100,
+            expireAt: resetExpireAt,
+            within7d: false,
+            estimated: false,
+            unit: "\u79EF\u5206"
+          });
+        }
+      }
+    }
+    batches.sort((a, b) => a.expireAt - b.expireAt);
+    const scheduleExpireAt = batches.length > 0 ? batches[0].expireAt : resetExpireAt;
+    const nearestBatchAmount = scheduleExpireAt ? Math.round(
+      batches.filter((b) => Math.abs(b.expireAt - scheduleExpireAt) <= 6e4).reduce((sum, b) => sum + b.remain, 0) * 100
+    ) / 100 : void 0;
     let availableView;
     if (available > 0) availableView = "\u53EF\u7528 " + compact(available) + " \u79EF\u5206";
     else if (totalCredit && totalCredit > 0) availableView = "\u79EF\u5206\u5DF2\u7528\u5C3D (0 / " + compact(totalCredit) + ")";
@@ -4316,7 +4452,11 @@ var CodeArtsUpstreamClient = class {
         status: planStatus
       },
       ...expiring7dAmount > 0 ? { expiring7dAmount } : {},
-      nearestExpireAt
+      nearestExpireAt,
+      scheduleExpireAt,
+      ...nearestBatchAmount !== void 0 && nearestBatchAmount > 0 ? { nearestBatchAmount } : {},
+      resetExpireAt,
+      batches
     };
     this.usageCache.set(accountId, { atMs: now, credits: snapshot2 });
     return snapshot2;
@@ -4325,15 +4465,16 @@ var CodeArtsUpstreamClient = class {
   async usageForAllAccounts(force = false) {
     const allAccounts = (this.store.accounts ?? []).filter((a) => a && a.accessKeyId && a.secretAccessKey && a.loginType !== "web-cookie");
     const activeId = this.store.getActiveId?.();
+    const batchNow = this.clockNow();
     await Promise.allSettled(allAccounts.map(async (acc) => {
       const id = acc.id || identityOf(acc);
       if (acc.needsRelogin) return;
       try {
         const cred = await this.store.ensure(id);
-        await this.usage({ credential: cred, force });
+        await this.usage({ credential: cred, force, clockNow: batchNow });
       } catch (err) {
         this.usageCache.set(id, {
-          atMs: this.clockNow(),
+          atMs: batchNow,
           credits: this.usageCache.get(id)?.credits,
           error: safeErrorMessage(err)
         });
@@ -4344,18 +4485,45 @@ var CodeArtsUpstreamClient = class {
     let totalUsed = 0;
     let totalExpiring7d = 0;
     let nearestExpireAt = null;
+    let nearestAccountId;
+    let nearestAccountName;
+    let nearestBatchAmount;
+    let scheduleNearestExpireAt = null;
+    let scheduleNearestAccountId;
+    let scheduleNearestAccountName;
+    let scheduleNearestBatchAmount;
     let loadedCount = 0;
     for (const acc of allAccounts) {
       const id = acc.id || identityOf(acc);
+      const name2 = displayNameOf(acc);
       const cached = this.usageCache.get(id)?.credits;
       if (!cached) continue;
       loadedCount += 1;
-      totalAvailable += finiteNumber2(cached.available);
+      const avail = finiteNumber2(cached.available);
+      totalAvailable += avail;
       totalQuota += finiteNumber2(cached.totalCredit, cached.available);
       totalUsed += finiteNumber2(cached.usedCredit);
       totalExpiring7d += finiteNumber2(cached.expiring7dAmount);
-      if (typeof cached.nearestExpireAt === "number" && cached.nearestExpireAt > 0) {
-        nearestExpireAt = nearestExpireAt === null ? cached.nearestExpireAt : Math.min(nearestExpireAt, cached.nearestExpireAt);
+      if (avail > 0 && typeof cached.nearestExpireAt === "number" && cached.nearestExpireAt > 0) {
+        const amt = finiteNumber2(cached.nearestBatchAmount ?? cached.expiring7dAmount);
+        const estBoth = Boolean(cached.batches?.[0]?.estimated);
+        if (nearestExpireAt === null || cached.nearestExpireAt < nearestExpireAt - (estBoth ? 1e4 : 0) || Math.abs(cached.nearestExpireAt - nearestExpireAt) <= (estBoth ? 1e4 : 0) && amt > (nearestBatchAmount ?? 0)) {
+          nearestExpireAt = cached.nearestExpireAt;
+          nearestAccountId = id;
+          nearestAccountName = name2;
+          nearestBatchAmount = amt;
+        }
+      }
+      const schedExp = typeof cached.scheduleExpireAt === "number" && cached.scheduleExpireAt > 0 ? cached.scheduleExpireAt : typeof cached.nearestExpireAt === "number" && cached.nearestExpireAt > 0 ? cached.nearestExpireAt : null;
+      if (avail > 0 && schedExp) {
+        const amt = finiteNumber2(cached.nearestBatchAmount ?? cached.expiring7dAmount ?? cached.available);
+        const estBoth = Boolean(cached.batches?.[0]?.estimated);
+        if (scheduleNearestExpireAt === null || schedExp < scheduleNearestExpireAt - (estBoth ? 1e4 : 0) || Math.abs(schedExp - scheduleNearestExpireAt) <= (estBoth ? 1e4 : 0) && amt > (scheduleNearestBatchAmount ?? 0)) {
+          scheduleNearestExpireAt = schedExp;
+          scheduleNearestAccountId = id;
+          scheduleNearestAccountName = name2;
+          scheduleNearestBatchAmount = amt;
+        }
       }
     }
     const activeCache = activeId ? this.usageCache.get(activeId) : void 0;
@@ -4368,6 +4536,11 @@ var CodeArtsUpstreamClient = class {
         totalUsed,
         totalExpiring7d,
         nearestExpireAt,
+        ...nearestAccountId ? { nearestAccountId, nearestAccountName } : {},
+        ...nearestBatchAmount !== void 0 && nearestBatchAmount > 0 ? { nearestBatchAmount } : {},
+        scheduleNearestExpireAt,
+        ...scheduleNearestAccountId ? { scheduleNearestAccountId, scheduleNearestAccountName } : {},
+        ...scheduleNearestBatchAmount !== void 0 && scheduleNearestBatchAmount > 0 ? { scheduleNearestBatchAmount } : {},
         accountCount: allAccounts.length,
         loadedCount
       }
@@ -4558,6 +4731,7 @@ var Config = Schema.object({
   stripHarnessIdentity: Schema.boolean().default(true).description("Avoid sending foreign agent identities to CodeArts").volatile(),
   poolFailoverEnabled: Schema.boolean().default(false).description("Try fallback saved accounts if active account stream fails").volatile(),
   poolRotationStrategy: Schema.string().default("priority").description("Multi-account rotation strategy: priority or round-robin").volatile(),
+  poolPrioritizeExpiring: Schema.boolean().default(false).description("Prioritize accounts whose credits expire soonest").volatile(),
   poolOrder: Schema.array(Schema.string()).default([]).description("Explicit account priority order in pool").volatile(),
   poolExcludedIds: Schema.array(Schema.string()).default([]).description("Account IDs excluded from automatic pool rotation").volatile(),
   autoClaim: Schema.boolean().default(false).description("Automatically claim available welfare campaigns in the background").volatile(),
@@ -4638,6 +4812,7 @@ function capabilitiesFromConfig(cfg) {
     stripHarnessIdentity: cfg.stripHarnessIdentity !== false,
     poolFailoverEnabled: cfg.poolFailoverEnabled === true,
     poolRotationStrategy: cfg.poolRotationStrategy === "round-robin" ? "round-robin" : "priority",
+    poolPrioritizeExpiring: cfg.poolPrioritizeExpiring === true,
     poolOrder: Array.isArray(cfg.poolOrder) ? cfg.poolOrder.map(String).filter(Boolean) : [],
     poolExcludedIds: Array.isArray(cfg.poolExcludedIds) ? cfg.poolExcludedIds.map(String).filter(Boolean) : [],
     autoClaim: cfg.autoClaim === true,
@@ -4744,6 +4919,7 @@ function apply(ctx, initialConfig) {
       contextOverrides: capabilitiesFromConfig(live).contextOverrides,
       poolFailoverEnabled: live.poolFailoverEnabled === true,
       poolRotationStrategy: live.poolRotationStrategy === "round-robin" ? "round-robin" : "priority",
+      poolPrioritizeExpiring: live.poolPrioritizeExpiring === true,
       poolOrder: Array.isArray(live.poolOrder) ? live.poolOrder.map(String).filter(Boolean) : [],
       poolExcludedIds: Array.isArray(live.poolExcludedIds) ? live.poolExcludedIds.map(String).filter(Boolean) : []
     };
@@ -4974,17 +5150,43 @@ function apply(ctx, initialConfig) {
       let totalUsed = 0;
       let totalExpiring7d = 0;
       let nearestExpireAtMs;
+      let nearestAccountId;
+      let nearestAccountName;
+      let nearestBatchAmount;
+      let scheduleNearestExpireAtMs;
+      let scheduleNearestAccountId;
+      let scheduleNearestAccountName;
+      let scheduleNearestBatchAmount;
       for (const acc of store.accounts) {
-        const cached = client.getCachedUsage(acc.id || identityOf(acc))?.credits;
+        const id = acc.id || identityOf(acc);
+        const cached = client.getCachedUsage(id)?.credits;
         if (!cached) continue;
         loadedCount += 1;
-        totalAvailable += Number(cached.available) || 0;
+        const avail = Number(cached.available) || 0;
+        totalAvailable += avail;
         if (Number.isFinite(cached.totalCredit)) totalQuota += Number(cached.totalCredit) || 0;
         if (Number.isFinite(cached.usedCredit)) totalUsed += Number(cached.usedCredit) || 0;
         totalExpiring7d += Number(cached.expiring7dAmount) || 0;
+        const estBoth = Boolean(cached.batches?.[0]?.estimated);
         const candidate = Number(cached.nearestExpireAt);
-        if (Number.isFinite(candidate) && candidate > 0 && (nearestExpireAtMs === void 0 || candidate < nearestExpireAtMs)) {
-          nearestExpireAtMs = candidate;
+        const batchAmt = Number(cached.nearestBatchAmount ?? cached.expiring7dAmount ?? 0);
+        if (avail > 0 && Number.isFinite(candidate) && candidate > 0) {
+          if (nearestExpireAtMs === void 0 || candidate < nearestExpireAtMs - (estBoth ? 1e4 : 0) || Math.abs(candidate - nearestExpireAtMs) <= (estBoth ? 1e4 : 0) && batchAmt > (nearestBatchAmount ?? 0)) {
+            nearestExpireAtMs = candidate;
+            nearestAccountId = id;
+            nearestAccountName = displayNameOf(acc);
+            nearestBatchAmount = batchAmt;
+          }
+        }
+        const schedCandidate = Number(cached.scheduleExpireAt ?? cached.nearestExpireAt);
+        const schedAmt = Number(cached.nearestBatchAmount ?? cached.expiring7dAmount ?? cached.available ?? 0);
+        if (avail > 0 && Number.isFinite(schedCandidate) && schedCandidate > 0) {
+          if (scheduleNearestExpireAtMs === void 0 || schedCandidate < scheduleNearestExpireAtMs - (estBoth ? 1e4 : 0) || Math.abs(schedCandidate - scheduleNearestExpireAtMs) <= (estBoth ? 1e4 : 0) && schedAmt > (scheduleNearestBatchAmount ?? 0)) {
+            scheduleNearestExpireAtMs = schedCandidate;
+            scheduleNearestAccountId = id;
+            scheduleNearestAccountName = displayNameOf(acc);
+            scheduleNearestBatchAmount = schedAmt;
+          }
         }
       }
       if (loadedCount > 0) {
@@ -4994,6 +5196,11 @@ function apply(ctx, initialConfig) {
           totalUsed,
           totalExpiring7d,
           ...nearestExpireAtMs !== void 0 ? { nearestExpireAt: nearestExpireAtMs } : { nearestExpireAt: null },
+          ...nearestAccountId ? { nearestAccountId, nearestAccountName } : {},
+          ...nearestBatchAmount !== void 0 && nearestBatchAmount > 0 ? { nearestBatchAmount } : {},
+          ...scheduleNearestExpireAtMs !== void 0 ? { scheduleNearestExpireAt: scheduleNearestExpireAtMs } : { scheduleNearestExpireAt: null },
+          ...scheduleNearestAccountId ? { scheduleNearestAccountId, scheduleNearestAccountName } : {},
+          ...scheduleNearestBatchAmount !== void 0 && scheduleNearestBatchAmount > 0 ? { scheduleNearestBatchAmount } : {},
           accountCount: store.accounts.length,
           loadedCount
         };
@@ -5402,11 +5609,7 @@ function apply(ctx, initialConfig) {
           const body = await readBody(req);
           const patch = {};
           if (typeof body.poolFailoverEnabled === "boolean") patch.poolFailoverEnabled = body.poolFailoverEnabled;
-          if (body.poolRotationStrategy === "round-robin" || body.poolRotationStrategy === "priority") {
-            patch.poolRotationStrategy = body.poolRotationStrategy;
-          }
-          if (Array.isArray(body.poolOrder)) patch.poolOrder = body.poolOrder.map(String).filter(Boolean);
-          if (Array.isArray(body.poolExcludedIds)) patch.poolExcludedIds = body.poolExcludedIds.map(String).filter(Boolean);
+          if (typeof body.poolPrioritizeExpiring === "boolean") patch.poolPrioritizeExpiring = body.poolPrioritizeExpiring;
           if (body.poolRotationStrategy === "round-robin" || body.poolRotationStrategy === "priority") {
             patch.poolRotationStrategy = body.poolRotationStrategy;
           }
@@ -5449,6 +5652,10 @@ function apply(ctx, initialConfig) {
           if (body.iconStyle === "mono" || body.iconStyle === "color") patch.iconStyle = body.iconStyle;
           if (typeof body.stripHarnessIdentity === "boolean") patch.stripHarnessIdentity = body.stripHarnessIdentity;
           if (typeof body.poolFailoverEnabled === "boolean") patch.poolFailoverEnabled = body.poolFailoverEnabled;
+          if (typeof body.poolPrioritizeExpiring === "boolean") patch.poolPrioritizeExpiring = body.poolPrioritizeExpiring;
+          if (body.poolRotationStrategy === "round-robin" || body.poolRotationStrategy === "priority") {
+            patch.poolRotationStrategy = body.poolRotationStrategy;
+          }
           if (typeof body.autoClaim === "boolean") patch.autoClaim = body.autoClaim;
           if (typeof body.keepAliveDaemon === "boolean") {
             patch.keepAliveDaemon = body.keepAliveDaemon;

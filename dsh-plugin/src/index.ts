@@ -42,6 +42,7 @@ export const Config = z.object({
   stripHarnessIdentity: z.boolean().default(true).description('Avoid sending foreign agent identities to CodeArts').volatile(),
   poolFailoverEnabled: z.boolean().default(false).description('Try fallback saved accounts if active account stream fails').volatile(),
   poolRotationStrategy: z.string().default('priority').description('Multi-account rotation strategy: priority or round-robin').volatile(),
+  poolPrioritizeExpiring: z.boolean().default(false).description('Prioritize accounts whose credits expire soonest').volatile(),
   poolOrder: z.array(z.string()).default([]).description('Explicit account priority order in pool').volatile(),
   poolExcludedIds: z.array(z.string()).default([]).description('Account IDs excluded from automatic pool rotation').volatile(),
   autoClaim: z.boolean().default(false).description('Automatically claim available welfare campaigns in the background').volatile(),
@@ -129,6 +130,7 @@ function capabilitiesFromConfig(cfg) {
     stripHarnessIdentity: cfg.stripHarnessIdentity !== false,
     poolFailoverEnabled: cfg.poolFailoverEnabled === true,
     poolRotationStrategy: cfg.poolRotationStrategy === 'round-robin' ? 'round-robin' : 'priority',
+    poolPrioritizeExpiring: cfg.poolPrioritizeExpiring === true,
     poolOrder: Array.isArray(cfg.poolOrder) ? cfg.poolOrder.map(String).filter(Boolean) : [],
     poolExcludedIds: Array.isArray(cfg.poolExcludedIds) ? cfg.poolExcludedIds.map(String).filter(Boolean) : [],
     autoClaim: cfg.autoClaim === true,
@@ -244,6 +246,7 @@ export function apply(ctx, initialConfig) {
       contextOverrides: capabilitiesFromConfig(live).contextOverrides,
       poolFailoverEnabled: live.poolFailoverEnabled === true,
       poolRotationStrategy: live.poolRotationStrategy === 'round-robin' ? 'round-robin' : 'priority',
+      poolPrioritizeExpiring: live.poolPrioritizeExpiring === true,
       poolOrder: Array.isArray(live.poolOrder) ? live.poolOrder.map(String).filter(Boolean) : [],
       poolExcludedIds: Array.isArray(live.poolExcludedIds) ? live.poolExcludedIds.map(String).filter(Boolean) : [],
     };
@@ -478,17 +481,51 @@ export function apply(ctx, initialConfig) {
       let totalUsed = 0;
       let totalExpiring7d = 0;
       let nearestExpireAtMs;
+      let nearestAccountId;
+      let nearestAccountName;
+      let nearestBatchAmount;
+      let scheduleNearestExpireAtMs;
+      let scheduleNearestAccountId;
+      let scheduleNearestAccountName;
+      let scheduleNearestBatchAmount;
       for (const acc of store.accounts) {
-        const cached = client.getCachedUsage(acc.id || identityOf(acc))?.credits;
+        const id = acc.id || identityOf(acc);
+        const cached = client.getCachedUsage(id)?.credits;
         if (!cached) continue;
         loadedCount += 1;
-        totalAvailable += Number(cached.available) || 0;
+        const avail = Number(cached.available) || 0;
+        totalAvailable += avail;
         if (Number.isFinite(cached.totalCredit)) totalQuota += Number(cached.totalCredit) || 0;
         if (Number.isFinite(cached.usedCredit)) totalUsed += Number(cached.usedCredit) || 0;
         totalExpiring7d += Number(cached.expiring7dAmount) || 0;
+        const estBoth = Boolean(cached.batches?.[0]?.estimated);
         const candidate = Number(cached.nearestExpireAt);
-        if (Number.isFinite(candidate) && candidate > 0 && (nearestExpireAtMs === undefined || candidate < nearestExpireAtMs)) {
-          nearestExpireAtMs = candidate;
+        const batchAmt = Number(cached.nearestBatchAmount ?? cached.expiring7dAmount ?? 0);
+        if (avail > 0 && Number.isFinite(candidate) && candidate > 0) {
+          if (
+            nearestExpireAtMs === undefined ||
+            candidate < nearestExpireAtMs - (estBoth ? 10_000 : 0) ||
+            (Math.abs(candidate - nearestExpireAtMs) <= (estBoth ? 10_000 : 0) && batchAmt > (nearestBatchAmount ?? 0))
+          ) {
+            nearestExpireAtMs = candidate;
+            nearestAccountId = id;
+            nearestAccountName = displayNameOf(acc);
+            nearestBatchAmount = batchAmt;
+          }
+        }
+        const schedCandidate = Number(cached.scheduleExpireAt ?? cached.nearestExpireAt);
+        const schedAmt = Number(cached.nearestBatchAmount ?? cached.expiring7dAmount ?? cached.available ?? 0);
+        if (avail > 0 && Number.isFinite(schedCandidate) && schedCandidate > 0) {
+          if (
+            scheduleNearestExpireAtMs === undefined ||
+            schedCandidate < scheduleNearestExpireAtMs - (estBoth ? 10_000 : 0) ||
+            (Math.abs(schedCandidate - scheduleNearestExpireAtMs) <= (estBoth ? 10_000 : 0) && schedAmt > (scheduleNearestBatchAmount ?? 0))
+          ) {
+            scheduleNearestExpireAtMs = schedCandidate;
+            scheduleNearestAccountId = id;
+            scheduleNearestAccountName = displayNameOf(acc);
+            scheduleNearestBatchAmount = schedAmt;
+          }
         }
       }
       if (loadedCount > 0) {
@@ -498,6 +535,11 @@ export function apply(ctx, initialConfig) {
           totalUsed,
           totalExpiring7d,
           ...(nearestExpireAtMs !== undefined ? { nearestExpireAt: nearestExpireAtMs } : { nearestExpireAt: null }),
+          ...(nearestAccountId ? { nearestAccountId, nearestAccountName } : {}),
+          ...(nearestBatchAmount !== undefined && nearestBatchAmount > 0 ? { nearestBatchAmount } : {}),
+          ...(scheduleNearestExpireAtMs !== undefined ? { scheduleNearestExpireAt: scheduleNearestExpireAtMs } : { scheduleNearestExpireAt: null }),
+          ...(scheduleNearestAccountId ? { scheduleNearestAccountId, scheduleNearestAccountName } : {}),
+          ...(scheduleNearestBatchAmount !== undefined && scheduleNearestBatchAmount > 0 ? { scheduleNearestBatchAmount } : {}),
           accountCount: store.accounts.length,
           loadedCount,
         };
@@ -909,11 +951,7 @@ export function apply(ctx, initialConfig) {
           const body = await readBody(req);
           const patch = {};
           if (typeof body.poolFailoverEnabled === 'boolean') patch.poolFailoverEnabled = body.poolFailoverEnabled;
-          if (body.poolRotationStrategy === 'round-robin' || body.poolRotationStrategy === 'priority') {
-            patch.poolRotationStrategy = body.poolRotationStrategy;
-          }
-          if (Array.isArray(body.poolOrder)) patch.poolOrder = body.poolOrder.map(String).filter(Boolean);
-          if (Array.isArray(body.poolExcludedIds)) patch.poolExcludedIds = body.poolExcludedIds.map(String).filter(Boolean);
+          if (typeof body.poolPrioritizeExpiring === 'boolean') patch.poolPrioritizeExpiring = body.poolPrioritizeExpiring;
           if (body.poolRotationStrategy === 'round-robin' || body.poolRotationStrategy === 'priority') {
             patch.poolRotationStrategy = body.poolRotationStrategy;
           }
@@ -956,6 +994,10 @@ export function apply(ctx, initialConfig) {
           if (body.iconStyle === 'mono' || body.iconStyle === 'color') patch.iconStyle = body.iconStyle;
           if (typeof body.stripHarnessIdentity === 'boolean') patch.stripHarnessIdentity = body.stripHarnessIdentity;
           if (typeof body.poolFailoverEnabled === 'boolean') patch.poolFailoverEnabled = body.poolFailoverEnabled;
+          if (typeof body.poolPrioritizeExpiring === 'boolean') patch.poolPrioritizeExpiring = body.poolPrioritizeExpiring;
+          if (body.poolRotationStrategy === 'round-robin' || body.poolRotationStrategy === 'priority') {
+            patch.poolRotationStrategy = body.poolRotationStrategy;
+          }
           if (typeof body.autoClaim === 'boolean') patch.autoClaim = body.autoClaim;
           if (typeof body.keepAliveDaemon === 'boolean') {
             patch.keepAliveDaemon = body.keepAliveDaemon;

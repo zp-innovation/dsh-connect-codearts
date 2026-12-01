@@ -62,7 +62,7 @@ export function DiagPanel(props: { snapshot: CodeArtsSnapshot }) {
           <span className="dsm-codearts-diag-mono">
             {snapshot.pool
               ? (snapshot.pool.enabled ? '已启用' : '未启用')
-                + ' · 策略 ' + (snapshot.pool.strategy === 'round-robin' ? 'Round-Robin 轮换' : '优先级顺序')
+                + ' · 策略 ' + (snapshot.pool.strategy === 'round-robin' ? 'Round-Robin 轮换' : '优先级顺序') + (snapshot.pool.prioritizeExpiring ? '（到期优先）' : '')
                 + ' · 健康 ' + snapshot.pool.healthyCount + '/' + snapshot.pool.totalMembers
                 + ' · 冷却 ' + snapshot.pool.coolingCount
                 + ' · 耗尽 ' + snapshot.pool.outOfCreditCount

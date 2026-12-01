@@ -77,9 +77,27 @@ function mergeSnapshots(prev: CodeArtsSnapshot | undefined, next: CodeArtsSnapsh
   if (Array.isArray(next.accounts) && Array.isArray(prev.accounts)) {
     const prevById = new Map(prev.accounts.map(a => [a.id, a]));
     merged.accounts = next.accounts.map(acc => {
-      if (acc.credits) return acc;
       const old = prevById.get(acc.id);
-      return old?.credits ? { ...acc, credits: old.credits } : acc;
+      if (!old) return acc;
+      if (acc.credits) {
+        return {
+          ...acc,
+          expiringSoonAmount: acc.expiringSoonAmount ?? old.expiringSoonAmount,
+          nearestExpireAt: acc.nearestExpireAt ?? old.nearestExpireAt,
+          nearestBatchAmount: acc.nearestBatchAmount ?? old.nearestBatchAmount,
+          batches: acc.batches?.length ? acc.batches : old.batches,
+        };
+      }
+      return old.credits
+        ? {
+            ...acc,
+            credits: old.credits,
+            expiringSoonAmount: acc.expiringSoonAmount ?? old.expiringSoonAmount,
+            nearestExpireAt: acc.nearestExpireAt ?? old.nearestExpireAt,
+            nearestBatchAmount: acc.nearestBatchAmount ?? old.nearestBatchAmount,
+            batches: acc.batches?.length ? acc.batches : old.batches,
+          }
+        : acc;
     });
   }
   const nextCampaigns = next.welfare?.campaigns ?? [];

@@ -107,9 +107,47 @@ export class CodeArtsPool {
     return {
       enabled: raw.poolFailoverEnabled === true,
       strategy: raw.poolRotationStrategy === 'round-robin' ? 'round-robin' : 'priority',
+      prioritizeExpiring: raw.poolPrioritizeExpiring === true,
       order: Array.isArray(raw.poolOrder) ? raw.poolOrder.map(String).filter(Boolean) : [],
       excludedIds: new Set(Array.isArray(raw.poolExcludedIds) ? raw.poolExcludedIds.map(String).filter(Boolean) : []),
     };
+  }
+
+  accountExpiryInfo(acc) {
+    const id = accountIdOf(acc);
+    const credits = acc?.credits ?? this.client?.getCachedUsage?.(id)?.credits;
+    if (!credits) {
+      return { hasPositiveCredits: true, expireAt: null, expiringAmount: 0, estimated: false };
+    }
+    const available = Number(credits.available ?? 0);
+    const hasPositiveCredits = available > 0;
+    const expireAt = typeof credits.scheduleExpireAt === 'number' && credits.scheduleExpireAt > 0
+      ? credits.scheduleExpireAt
+      : (typeof credits.nearestExpireAt === 'number' && credits.nearestExpireAt > 0
+          ? credits.nearestExpireAt
+          : (typeof credits.resetExpireAt === 'number' && credits.resetExpireAt > 0 ? credits.resetExpireAt : null));
+    const expiringAmount = Number(credits.nearestBatchAmount ?? credits.expiring7dAmount ?? available ?? 0);
+    const estimated = Boolean(credits.batches?.[0]?.estimated);
+    return { hasPositiveCredits, expireAt, expiringAmount, estimated };
+  }
+
+  /** 比较两个账号的积分到期紧迫度：有正积分优先，到期时间越早越前，估算 10s 容差内按即将到期金额大者优先。 */
+  compareExpiryInfo(infoA, infoB) {
+    if (infoA.hasPositiveCredits !== infoB.hasPositiveCredits) {
+      return infoA.hasPositiveCredits ? -1 : 1;
+    }
+    if (infoA.expireAt !== null && infoB.expireAt !== null) {
+      if (infoA.estimated && infoB.estimated && Math.abs(infoA.expireAt - infoB.expireAt) <= 10_000) {
+        if (infoA.expiringAmount !== infoB.expiringAmount) return infoB.expiringAmount - infoA.expiringAmount;
+        return 0;
+      }
+      if (infoA.expireAt !== infoB.expireAt) return infoA.expireAt - infoB.expireAt;
+      if (infoA.expiringAmount !== infoB.expiringAmount) return infoB.expiringAmount - infoA.expiringAmount;
+      return 0;
+    }
+    if (infoA.expireAt !== null) return -1;
+    if (infoB.expireAt !== null) return 1;
+    return 0;
   }
 
   /** 将最新积分/套餐状态同步入池状态（积分耗尽标记 out-of-credit，恢复即解除）。 */
@@ -288,10 +326,19 @@ export class CodeArtsPool {
       }
     }
 
-    cooling.sort((a, b) => (a.ev.cooldownUntilMs ?? 0) - (b.ev.cooldownUntilMs ?? 0));
+    if (cfg.prioritizeExpiring) {
+      const byExpiry = (a, b) => this.compareExpiryInfo(this.accountExpiryInfo(a.acc), this.accountExpiryInfo(b.acc));
+      healthy.sort(byExpiry);
+      cooling.sort((a, b) => {
+        const cmp = byExpiry(a, b);
+        return cmp !== 0 ? cmp : (a.ev.cooldownUntilMs ?? 0) - (b.ev.cooldownUntilMs ?? 0);
+      });
+    } else {
+      cooling.sort((a, b) => (a.ev.cooldownUntilMs ?? 0) - (b.ev.cooldownUntilMs ?? 0));
+    }
 
     let orderedHealthy = healthy.map(e => e.acc);
-    if (cfg.strategy === 'round-robin' && !options.skipRotation && orderedHealthy.length > 1) {
+    if (!cfg.prioritizeExpiring && cfg.strategy === 'round-robin' && !options.skipRotation && orderedHealthy.length > 1) {
       const start = ((this.rrCursor % orderedHealthy.length) + orderedHealthy.length) % orderedHealthy.length;
       if (start > 0) this.rotationCount += 1;
       orderedHealthy = [...orderedHealthy.slice(start), ...orderedHealthy.slice(0, start)];
@@ -491,6 +538,8 @@ export class CodeArtsPool {
       }
       const rt = this.runtimeByAccount.get(pub.id);
       const ev = this.evaluateAccount(rawAcc);
+      const credits = pub.credits ?? this.client?.getCachedUsage?.(pub.id)?.credits;
+      const expiry = this.accountExpiryInfo({ ...rawAcc, credits });
       return {
         ...pub,
         poolIncluded: !cfg.excludedIds.has(pub.id),
@@ -502,6 +551,10 @@ export class CodeArtsPool {
         poolSuccesses: rt?.successes ?? 0,
         poolLastUsedAt: rt?.lastAttemptAtMs ?? null,
         poolLastError: rt?.lastError ?? null,
+        ...(credits?.expiring7dAmount !== undefined ? { expiringSoonAmount: credits.expiring7dAmount } : {}),
+        ...(expiry.expireAt !== null ? { nearestExpireAt: expiry.expireAt } : { nearestExpireAt: null }),
+        ...(credits?.nearestBatchAmount !== undefined ? { nearestBatchAmount: credits.nearestBatchAmount } : {}),
+        ...(Array.isArray(credits?.batches) ? { batches: credits.batches } : {}),
       };
     });
   }
@@ -530,10 +583,28 @@ export class CodeArtsPool {
 
     const preview = this.selectCandidates({ poolConfig: cfg, advanceCursor: false });
     const nextAccountId = preview[0] ? accountIdOf(preview[0]) : undefined;
+    let nearestExpireAt = null;
+    let nearestAccountId;
+    let nearestInfo = null;
+    for (const acc of ordered) {
+      const id = accountIdOf(acc);
+      if (cfg.excludedIds.has(id)) continue;
+      const info = this.accountExpiryInfo(acc);
+      if (info.hasPositiveCredits && info.expireAt !== null) {
+        if (!nearestInfo || this.compareExpiryInfo(info, nearestInfo) < 0) {
+          nearestInfo = info;
+          nearestExpireAt = info.expireAt;
+          nearestAccountId = id;
+        }
+      }
+    }
 
     return {
       enabled: cfg.enabled,
       strategy: cfg.strategy,
+      prioritizeExpiring: cfg.prioritizeExpiring,
+      nearestExpireAt,
+      ...(nearestAccountId ? { nearestAccountId } : {}),
       totalMembers: Math.max(0, ordered.length - excludedCount),
       healthyCount,
       coolingCount,

@@ -35,6 +35,10 @@ export interface CodeArtsPublicAccount {
   poolSuccesses?: number;
   poolLastUsedAt?: number | null;
   poolLastError?: string | null;
+  expiringSoonAmount?: number;
+  nearestExpireAt?: number | null;
+  nearestBatchAmount?: number;
+  batches?: CodeArtsCreditBatch[];
   credits?: CodeArtsUsageSnapshot;
   creditsError?: string;
 }
@@ -49,6 +53,15 @@ export interface CodeArtsDesktopCandidate {
   canRefresh: boolean;
   hasDpop: boolean;
   alreadyAdded: boolean;
+}
+
+export interface CodeArtsCreditBatch {
+  name: string;
+  remain: number;
+  expireAt: number;
+  within7d?: boolean;
+  estimated?: boolean;
+  unit?: string;
 }
 
 export interface CodeArtsCreditRow {
@@ -87,6 +100,10 @@ export interface CodeArtsUsageSnapshot {
   subscription?: { planName?: string; planCode?: string; resetDate?: string; status?: string };
   expiring7dAmount?: number;
   nearestExpireAt?: number | null;
+  scheduleExpireAt?: number | null;
+  nearestBatchAmount?: number;
+  resetExpireAt?: number | null;
+  batches?: CodeArtsCreditBatch[];
 }
 
 export interface CodeArtsCreditsSummary {
@@ -95,6 +112,13 @@ export interface CodeArtsCreditsSummary {
   totalUsed: number;
   totalExpiring7d: number;
   nearestExpireAt: number | null;
+  nearestAccountId?: string;
+  nearestAccountName?: string;
+  nearestBatchAmount?: number;
+  scheduleNearestExpireAt?: number | null;
+  scheduleNearestAccountId?: string;
+  scheduleNearestAccountName?: string;
+  scheduleNearestBatchAmount?: number;
   accountCount: number;
   loadedCount: number;
 }
@@ -121,6 +145,9 @@ export interface CodeArtsUsageLedgerSummary {
 export interface CodeArtsPoolSummary {
   enabled: boolean;
   strategy: CodeArtsPoolStrategy;
+  prioritizeExpiring?: boolean;
+  nearestExpireAt?: number | null;
+  nearestAccountId?: string;
   totalMembers: number;
   healthyCount: number;
   coolingCount: number;
@@ -197,6 +224,7 @@ export interface CodeArtsCapabilities {
   stripHarnessIdentity: boolean;
   poolFailoverEnabled: boolean;
   poolRotationStrategy: CodeArtsPoolStrategy;
+  poolPrioritizeExpiring: boolean;
   poolOrder: string[];
   poolExcludedIds: string[];
   autoClaim: boolean;
