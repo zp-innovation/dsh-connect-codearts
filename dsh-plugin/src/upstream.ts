@@ -193,13 +193,23 @@ export class CodeArtsUpstreamClient {
 
   async signedFetch(url, init = {}, options = {}) {
     const credential = options.credential ?? await this.store.ensure(options.accountId);
-    const headers = [
-      ['Accept', 'application/json'],
-      ['X-Language', UPSTREAM_LANGUAGE],
-      ['plugin-name', UPSTREAM_PLUGIN_NAME],
-      ['plugin-version', UPSTREAM_PLUGIN_VERSION],
-      ...Object.entries(init.headers ?? {}),
-    ];
+    const headerMap = new Map([
+      ['accept', ['Accept', 'application/json']],
+      ['x-language', ['X-Language', UPSTREAM_LANGUAGE]],
+      ['plugin-name', ['plugin-name', UPSTREAM_PLUGIN_NAME]],
+      ['plugin-version', ['plugin-version', UPSTREAM_PLUGIN_VERSION]],
+    ]);
+    const extraEntries = init.headers instanceof Headers
+      ? [...init.headers.entries()]
+      : Array.isArray(init.headers)
+        ? init.headers
+        : Object.entries(init.headers ?? {});
+    for (const [k, v] of extraEntries) {
+      if (v !== undefined && v !== null) {
+        headerMap.set(String(k).toLowerCase(), [String(k), String(v)]);
+      }
+    }
+    const headers = [...headerMap.values()];
     const signed = signRequest(init.method ?? 'GET', url, headers, init.body ?? '', credential, Boolean(options.includeHost), options);
     const outgoing = new Headers(Object.fromEntries(signed));
     outgoing.set('user-agent', 'CodeArts-DSH/' + PLUGIN_VERSION);
@@ -712,9 +722,9 @@ export class CodeArtsUpstreamClient {
         type: kind,
         title: String(firstDefined(row.title, row.name) ?? ''),
         claimable: Boolean(firstDefined(row.claimable, false)),
-        status: String(firstDefined(row.status, '')),
+        status: String(firstDefined(row.status) ?? ''),
         benefitAmount: finiteNumber(firstDefined(row.benefitAmount, row.benefit_amount)),
-        benefitUnit: String(firstDefined(row.benefitUnit, row.benefit_unit, '')),
+        benefitUnit: String(firstDefined(row.benefitUnit, row.benefit_unit) ?? ''),
       };
     }).filter(row => row.id);
     const entry = { atMs: now, value: mapped };

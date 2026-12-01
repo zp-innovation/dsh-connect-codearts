@@ -70,12 +70,15 @@ function sdkDateOf(headers) {
 }
 
 export function signRequest(method, url, headers, body, credential, includeHost = false, options = {}) {
-  const out = headers.map(([k, v]) => [String(k), String(v)]);
+  const out = [];
   const upsert = (key, value) => {
-    const i = out.findIndex(([k]) => k.toLowerCase() === key.toLowerCase());
-    if (i >= 0) out[i][1] = value;
-    else out.push([key, value]);
+    const kStr = String(key);
+    const vStr = String(value);
+    const i = out.findIndex(([k]) => k.toLowerCase() === kStr.toLowerCase());
+    if (i >= 0) out[i] = [kStr, vStr];
+    else out.push([kStr, vStr]);
   };
+  for (const [k, v] of headers) upsert(k, v);
   if (!options.domainless && credential.securityToken) upsert('X-Security-Token', credential.securityToken);
   if (!options.domainless && credential.domainId) upsert('X-Domain-Id', credential.domainId);
   const date = sdkDateOf(out);
@@ -93,7 +96,11 @@ export function signRequest(method, url, headers, body, credential, includeHost 
   const signed = out.map(([k]) => k.toLowerCase()).sort().join(';');
   const canonicalHeaders = out
     .slice()
-    .sort((a, b) => a[0].toLowerCase().localeCompare(b[0].toLowerCase()))
+    .sort((a, b) => {
+      const ak = a[0].toLowerCase();
+      const bk = b[0].toLowerCase();
+      return ak < bk ? -1 : ak > bk ? 1 : 0;
+    })
     .map(([k, v]) => k.toLowerCase() + ':' + String(v).trim().replace(/\s+/g, ' ') + '\n')
     .join('');
   const canonicalRequest = [

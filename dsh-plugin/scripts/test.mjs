@@ -298,4 +298,48 @@ const diagPanelSrc = readFileSync(resolve(base, 'src/client/DiagPanel.tsx'), 'ut
 assert.match(clientEntry, /name:\s*'main'[\s\S]*?key:\s*PANEL_ID/);
 assert.match(clientEntry, /name:\s*'sidebar\.panellist'/);
 
+// Regression: duplicate case-insensitive headers must be deduplicated before signing (avoid APIG.0301)
+const dupSigned = signRequest(
+  'GET',
+  'https://snap-access.cn-north-4.myhuaweicloud.com/v1/ops/delivery?channel=IDE',
+  [['X-Language', 'en-us'], ['X-Sdk-Date', '20261201T000000Z'], ['x-language', 'zh-cn']],
+  '',
+  cred,
+  false,
+);
+const singleSigned = signRequest(
+  'GET',
+  'https://snap-access.cn-north-4.myhuaweicloud.com/v1/ops/delivery?channel=IDE',
+  [['x-language', 'zh-cn'], ['X-Sdk-Date', '20261201T000000Z']],
+  '',
+  cred,
+  false,
+);
+assert.equal(dupSigned.filter(([k]) => k.toLowerCase() === 'x-language').length, 1);
+assert.equal(Object.fromEntries(dupSigned).Authorization, Object.fromEntries(singleSigned).Authorization);
+
+// Regression: welfareCampaigns() via signedFetch must not emit duplicate x-language in SignedHeaders
+{
+  const savedFetch = globalThis.fetch;
+  let capturedAuth = '';
+  let capturedLang = '';
+  globalThis.fetch = async (_url, init) => {
+    const h = new Headers(init.headers);
+    capturedAuth = h.get('authorization') ?? '';
+    capturedLang = h.get('x-language') ?? '';
+    return new Response(JSON.stringify({ code: 0, message: 'ok', data: { items: [{ campaignId: 1, title: 'T', claimable: true }] } }), { status: 200 });
+  };
+  try {
+    const fakeStore = { ensure: async () => cred, canRefresh: () => false };
+    const fakeClient = new CodeArtsUpstreamClient(fakeStore, { clockNow: () => 1_700_000_000_000 });
+    const welfare = await fakeClient.welfareCampaigns(true);
+    assert.equal(welfare.length, 1);
+    assert.equal(capturedLang, 'zh-cn');
+    const sh = capturedAuth.match(/SignedHeaders=([^,]+)/)?.[1] ?? '';
+    assert.equal(sh.split(';').filter(x => x === 'x-language').length, 1);
+  } finally {
+    globalThis.fetch = savedFetch;
+  }
+}
+
 console.log('dsh-connect-codearts static and behavioral checks passed');

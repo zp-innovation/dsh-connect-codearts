@@ -1006,12 +1006,15 @@ function sdkDateOf(headers) {
   return (/* @__PURE__ */ new Date()).toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
 }
 function signRequest(method, url, headers, body, credential, includeHost = false, options = {}) {
-  const out = headers.map(([k, v]) => [String(k), String(v)]);
+  const out = [];
   const upsert = (key, value) => {
-    const i = out.findIndex(([k]) => k.toLowerCase() === key.toLowerCase());
-    if (i >= 0) out[i][1] = value;
-    else out.push([key, value]);
+    const kStr = String(key);
+    const vStr = String(value);
+    const i = out.findIndex(([k]) => k.toLowerCase() === kStr.toLowerCase());
+    if (i >= 0) out[i] = [kStr, vStr];
+    else out.push([kStr, vStr]);
   };
+  for (const [k, v] of headers) upsert(k, v);
   if (!options.domainless && credential.securityToken) upsert("X-Security-Token", credential.securityToken);
   if (!options.domainless && credential.domainId) upsert("X-Domain-Id", credential.domainId);
   const date2 = sdkDateOf(out);
@@ -1023,7 +1026,11 @@ function signRequest(method, url, headers, body, credential, includeHost = false
   const payloadHash = override && String(override).length > 0 ? String(override) : verb === "POST" || verb === "PUT" || verb === "PATCH" ? sha256Hex(bodyBytes) : EMPTY_BODY_SHA256;
   upsert("X-Sdk-Content-Sha256", payloadHash);
   const signed = out.map(([k]) => k.toLowerCase()).sort().join(";");
-  const canonicalHeaders = out.slice().sort((a, b) => a[0].toLowerCase().localeCompare(b[0].toLowerCase())).map(([k, v]) => k.toLowerCase() + ":" + String(v).trim().replace(/\s+/g, " ") + "\n").join("");
+  const canonicalHeaders = out.slice().sort((a, b) => {
+    const ak = a[0].toLowerCase();
+    const bk = b[0].toLowerCase();
+    return ak < bk ? -1 : ak > bk ? 1 : 0;
+  }).map(([k, v]) => k.toLowerCase() + ":" + String(v).trim().replace(/\s+/g, " ") + "\n").join("");
   const canonicalRequest = [
     verb,
     canonicalUriOf(url),
@@ -3373,13 +3380,19 @@ var CodeArtsUpstreamClient = class {
   }
   async signedFetch(url, init = {}, options = {}) {
     const credential = options.credential ?? await this.store.ensure(options.accountId);
-    const headers = [
-      ["Accept", "application/json"],
-      ["X-Language", UPSTREAM_LANGUAGE],
-      ["plugin-name", UPSTREAM_PLUGIN_NAME],
-      ["plugin-version", UPSTREAM_PLUGIN_VERSION],
-      ...Object.entries(init.headers ?? {})
-    ];
+    const headerMap = /* @__PURE__ */ new Map([
+      ["accept", ["Accept", "application/json"]],
+      ["x-language", ["X-Language", UPSTREAM_LANGUAGE]],
+      ["plugin-name", ["plugin-name", UPSTREAM_PLUGIN_NAME]],
+      ["plugin-version", ["plugin-version", UPSTREAM_PLUGIN_VERSION]]
+    ]);
+    const extraEntries = init.headers instanceof Headers ? [...init.headers.entries()] : Array.isArray(init.headers) ? init.headers : Object.entries(init.headers ?? {});
+    for (const [k, v] of extraEntries) {
+      if (v !== void 0 && v !== null) {
+        headerMap.set(String(k).toLowerCase(), [String(k), String(v)]);
+      }
+    }
+    const headers = [...headerMap.values()];
     const signed = signRequest(init.method ?? "GET", url, headers, init.body ?? "", credential, Boolean(options.includeHost), options);
     const outgoing = new Headers(Object.fromEntries(signed));
     outgoing.set("user-agent", "CodeArts-DSH/" + PLUGIN_VERSION);
@@ -3854,9 +3867,9 @@ var CodeArtsUpstreamClient = class {
         type: kind,
         title: String(firstDefined(row.title, row.name) ?? ""),
         claimable: Boolean(firstDefined(row.claimable, false)),
-        status: String(firstDefined(row.status, "")),
+        status: String(firstDefined(row.status) ?? ""),
         benefitAmount: finiteNumber2(firstDefined(row.benefitAmount, row.benefit_amount)),
-        benefitUnit: String(firstDefined(row.benefitUnit, row.benefit_unit, ""))
+        benefitUnit: String(firstDefined(row.benefitUnit, row.benefit_unit) ?? "")
       };
     }).filter((row) => row.id);
     const entry = { atMs: now, value: mapped };
