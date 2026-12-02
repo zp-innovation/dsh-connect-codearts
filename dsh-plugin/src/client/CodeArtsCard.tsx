@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { ROUTE_PREFIX } from '../constants.js';
 import type { CodeArtsSnapshot, CodeArtsTabKey } from '../types.js';
 import { AccountPanel } from './AccountPanel.js';
@@ -114,6 +115,12 @@ function dotColor(status?: CodeArtsSnapshot['status'], enabled = true): string {
   return 'var(--dsw-alias-label-dimmed, #71717a)';
 }
 
+type CodeArtsToast = {
+  id: number;
+  kind: 'ok' | 'error';
+  text: string;
+};
+
 export function CodeArtsCard(props: {
   surface?: 'settings' | 'main';
   backToConversation?: () => void;
@@ -124,9 +131,12 @@ export function CodeArtsCard(props: {
   const [snapshot, setSnapshot] = useState<CodeArtsSnapshot | undefined>(() => readCachedSnapshot());
   const [loadErr, setLoadErr] = useState<string | undefined>();
   const [toggling, setToggling] = useState(false);
+  const [toast, setToast] = useState<CodeArtsToast | null>(null);
   const mounted = useRef(true);
   const painted = useRef(snapshot !== undefined);
   const snapshotRef = useRef<CodeArtsSnapshot | undefined>(snapshot);
+  const toastTimerRef = useRef<number | null>(null);
+  const toastSeqRef = useRef(0);
 
   useEffect(() => {
     mounted.current = true;
@@ -141,7 +151,38 @@ export function CodeArtsCard(props: {
       }
       tag.textContent = CODEARTS_CARD_CSS;
     }
-    return () => { mounted.current = false; };
+    return () => {
+      mounted.current = false;
+      if (toastTimerRef.current !== null && typeof window !== 'undefined') {
+        window.clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const dismissToast = useCallback(() => {
+    if (toastTimerRef.current !== null && typeof window !== 'undefined') {
+      window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    setToast(null);
+  }, []);
+
+  const notify = useCallback((kind: 'ok' | 'error', text: string) => {
+    if (!mounted.current || !text) return;
+    if (toastTimerRef.current !== null && typeof window !== 'undefined') {
+      window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    const id = ++toastSeqRef.current;
+    setToast({ id, kind, text });
+    const ms = kind === 'error' ? 5500 : 3000;
+    if (typeof window !== 'undefined') {
+      toastTimerRef.current = window.setTimeout(() => {
+        toastTimerRef.current = null;
+        if (mounted.current) setToast(prev => (prev?.id === id ? null : prev));
+      }, ms);
+    }
   }, []);
 
   const syncSnapshot = useCallback((snap: CodeArtsSnapshot) => {
@@ -163,7 +204,11 @@ export function CodeArtsCard(props: {
       setLoadErr(undefined);
       syncSnapshot(fast);
     } catch (e) {
-      if (mounted.current && !painted.current) setLoadErr(e instanceof Error ? e.message : String(e));
+      const msg = e instanceof Error ? e.message : String(e);
+      if (mounted.current) {
+        if (!painted.current) setLoadErr(msg);
+        else notify('error', msg);
+      }
       return;
     }
     // 第二段：积分 / 模型目录 / 福利，后台补齐，不挡首屏
@@ -172,7 +217,7 @@ export function CodeArtsCard(props: {
       if (!mounted.current) return;
       syncSnapshot(data);
     } catch {}
-  }, [syncSnapshot]);
+  }, [syncSnapshot, notify]);
 
   useEffect(() => {
     void loadSnapshot();
@@ -184,15 +229,15 @@ export function CodeArtsCard(props: {
 
   const onToggleEnabled = async (next: boolean) => {
     setToggling(true);
-    setLoadErr(undefined);
     try {
       const snap = await apiFetch<CodeArtsSnapshot>('/toggle', {
         method: 'POST',
         body: JSON.stringify({ enabled: next }),
       });
       syncSnapshot(snap);
+      notify('ok', next ? 'CodeArts 供应商已启用' : 'CodeArts 供应商已停用');
     } catch (e) {
-      if (mounted.current) setLoadErr(e instanceof Error ? e.message : String(e));
+      if (mounted.current) notify('error', e instanceof Error ? e.message : String(e));
     } finally {
       if (mounted.current) setToggling(false);
     }
@@ -200,7 +245,7 @@ export function CodeArtsCard(props: {
 
   const innerBody = (
     <div className="dsm-codearts-usage">
-      {loadErr ? <p className="dsm-codearts-error" role="alert">{loadErr}</p> : null}
+      {loadErr && !snapshot ? <p className="dsm-codearts-error" role="alert">{loadErr}</p> : null}
 
       {snapshot ? (
         <div className="dsm-codearts-status-bar">
@@ -294,7 +339,7 @@ export function CodeArtsCard(props: {
             aria-labelledby="dsm-codearts-tab-account"
             hidden={panel !== 'account'}
           >
-            <AccountPanel snapshot={snapshot} apiFetch={apiFetch} onUpdate={syncSnapshot} />
+            <AccountPanel snapshot={snapshot} apiFetch={apiFetch} onUpdate={syncSnapshot} onNotify={notify} />
           </div>
 
           <div
@@ -304,7 +349,7 @@ export function CodeArtsCard(props: {
             aria-labelledby="dsm-codearts-tab-models"
             hidden={panel !== 'models'}
           >
-            <ModelsPanel snapshot={snapshot} apiFetch={apiFetch} onUpdate={syncSnapshot} />
+            <ModelsPanel snapshot={snapshot} apiFetch={apiFetch} onUpdate={syncSnapshot} onNotify={notify} />
           </div>
 
           <div
@@ -319,6 +364,7 @@ export function CodeArtsCard(props: {
               apiFetch={apiFetch}
               onUpdate={syncSnapshot}
               onSidebarPanelChanged={props.onSidebarPanelChanged}
+              onNotify={notify}
             />
           </div>
 
@@ -356,10 +402,37 @@ export function CodeArtsCard(props: {
     </div>
   );
 
+  const toastNode = toast && typeof document !== 'undefined'
+    ? createPortal(
+        <div className="dsm-codearts-toast-host" aria-live="polite">
+          <div
+            key={toast.id}
+            className={`dsm-codearts-toast ${toast.kind === 'error' ? 'dsm-codearts-toast-error' : 'dsm-codearts-toast-ok'}`}
+            role={toast.kind === 'error' ? 'alert' : 'status'}
+          >
+            <span className="dsm-codearts-toast-icon" aria-hidden="true">
+              {toast.kind === 'error' ? '!' : '✓'}
+            </span>
+            <span className="dsm-codearts-toast-text">{toast.text}</span>
+            <button
+              type="button"
+              className="dsm-codearts-toast-close"
+              aria-label="关闭提示"
+              onClick={dismissToast}
+            >
+              ×
+            </button>
+          </div>
+        </div>,
+        document.body,
+      )
+    : null;
+
   return (
     <div className={props.surface === 'settings' ? 'dsm-codearts-page dsm-codearts-settings' : 'dsm-codearts-page'}>
       {pageHead}
       <div className="dsm-codearts-page-body">{innerBody}</div>
+      {toastNode}
     </div>
   );
 }

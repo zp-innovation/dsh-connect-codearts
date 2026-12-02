@@ -73,11 +73,10 @@ export function ModelsPanel(props: {
   snapshot: CodeArtsSnapshot;
   apiFetch: <T = any>(path: string, init?: RequestInit) => Promise<T>;
   onUpdate: (snap: CodeArtsSnapshot) => void;
+  onNotify?: (kind: 'ok' | 'error', text: string) => void;
 }) {
-  const { snapshot, apiFetch, onUpdate } = props;
+  const { snapshot, apiFetch, onUpdate, onNotify } = props;
   const [busy, setBusy] = useState<string | undefined>();
-  const [err, setErr] = useState<string | undefined>();
-  const [notice, setNotice] = useState<string | undefined>();
 
   const defaultImgIds = snapshot.imageSelectionExplicit
     ? snapshot.capabilities.imageModelIds
@@ -132,13 +131,11 @@ export function ModelsPanel(props: {
 
   const runAction = async (tag: string, fn: () => Promise<string | void>) => {
     setBusy(tag);
-    setErr(undefined);
-    setNotice(undefined);
     try {
       const msg = await fn();
-      if (msg) setNotice(msg);
+      if (msg) onNotify?.('ok', msg);
     } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e));
+      onNotify?.('error', e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(undefined);
     }
@@ -172,9 +169,6 @@ export function ModelsPanel(props: {
 
   return (
     <section className="dsm-codearts-models" aria-label="模型">
-      {err ? <p className="dsm-codearts-error" role="alert">{err}</p> : null}
-      {notice ? <p className="dsm-codearts-ok-banner">{notice}</p> : null}
-
       <div className="dsm-codearts-models-head">
         <div className="dsm-codearts-models-title-wrap">
           <h4 className="dsm-codearts-models-title">
@@ -399,6 +393,9 @@ export function ModelsPanel(props: {
                           body: JSON.stringify({ modelId: model.id, speedtest: false }),
                         });
                         onUpdate(res.snapshot);
+                        const p = res.snapshot?.probes?.[model.id];
+                        if (p && !p.ok) throw new Error((model.name || model.id) + ' 测试失败：' + (p.error || '未知错误'));
+                        return (model.name || model.id) + (p ? ' 测试通过（' + p.latencyMs + ' ms）' : ' 测试完成');
                       })}
                     >
                       测试
@@ -413,6 +410,9 @@ export function ModelsPanel(props: {
                           body: JSON.stringify({ modelId: model.id, speedtest: true }),
                         });
                         onUpdate(res.snapshot);
+                        const p = res.snapshot?.probes?.[model.id];
+                        if (p && !p.ok) throw new Error((model.name || model.id) + ' 测速失败：' + (p.error || '未知错误'));
+                        return (model.name || model.id) + (p ? ' 测速完成（' + p.latencyMs + ' ms）' : ' 测速完成');
                       })}
                     >
                       测速

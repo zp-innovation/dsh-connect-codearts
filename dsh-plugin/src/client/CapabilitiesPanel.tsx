@@ -6,8 +6,9 @@ export function CapabilitiesPanel(props: {
   apiFetch: <T = any>(path: string, init?: RequestInit) => Promise<T>;
   onUpdate: (snap: CodeArtsSnapshot) => void;
   onSidebarPanelChanged?: (enabled: boolean) => void;
+  onNotify?: (kind: 'ok' | 'error', text: string) => void;
 }) {
-  const { snapshot, apiFetch, onUpdate, onSidebarPanelChanged } = props;
+  const { snapshot, apiFetch, onUpdate, onSidebarPanelChanged, onNotify } = props;
   const caps = snapshot.capabilities;
 
   const [showComposerCredits, setShowComposerCredits] = useState(caps.showComposerCredits);
@@ -29,8 +30,6 @@ export function CapabilitiesPanel(props: {
 
   const [busy, setBusy] = useState(false);
   const [sidebarBusy, setSidebarBusy] = useState(false);
-  const [err, setErr] = useState<string | undefined>();
-  const [notice, setNotice] = useState<string | undefined>();
 
   useEffect(() => {
     setShowComposerCredits(caps.showComposerCredits);
@@ -54,8 +53,6 @@ export function CapabilitiesPanel(props: {
   const toggleSidebar = async (enabled: boolean) => {
     const prev = sidebarEnabled;
     setSidebarBusy(true);
-    setErr(undefined);
-    setNotice(undefined);
     setSidebarEnabled(enabled);
     try {
       const snap = await apiFetch<CodeArtsSnapshot>('/capabilities/save', {
@@ -64,10 +61,10 @@ export function CapabilitiesPanel(props: {
       });
       onUpdate(snap);
       onSidebarPanelChanged?.(snap.capabilities.sidebarPanelEnabled);
-      setNotice(snap.capabilities.sidebarPanelEnabled ? '已启用左侧边栏独立入口' : '已关闭左侧边栏独立入口');
+      onNotify?.('ok', snap.capabilities.sidebarPanelEnabled ? '已启用左侧边栏独立入口' : '已关闭左侧边栏独立入口');
     } catch (e) {
       setSidebarEnabled(prev);
-      setErr(e instanceof Error ? e.message : String(e));
+      onNotify?.('error', e instanceof Error ? e.message : String(e));
     } finally {
       setSidebarBusy(false);
     }
@@ -75,8 +72,6 @@ export function CapabilitiesPanel(props: {
 
   const saveAll = async () => {
     setBusy(true);
-    setErr(undefined);
-    setNotice(undefined);
     try {
       const snap = await apiFetch<CodeArtsSnapshot>('/capabilities/save', {
         method: 'POST',
@@ -99,9 +94,9 @@ export function CapabilitiesPanel(props: {
         }),
       });
       onUpdate(snap);
-      setNotice('界面与能力配置已保存');
+      onNotify?.('ok', '界面与能力配置已保存');
     } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e));
+      onNotify?.('error', e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
     }
@@ -109,8 +104,6 @@ export function CapabilitiesPanel(props: {
 
   return (
     <div className="dsm-codearts-panel-stack">
-      {err ? <p className="dsm-codearts-error" role="alert">{err}</p> : null}
-      {notice ? <p className="dsm-codearts-ok-banner">{notice}</p> : null}
 
       <div className="dsm-codearts-pref-group">
         <h4 className="dsm-codearts-section-title">界面显示与积分胶囊</h4>

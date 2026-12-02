@@ -87,6 +87,7 @@ function sortModelsByOrder(models, order) {
 
 // src/client/CodeArtsCard.tsx
 var import_react4 = require("react");
+var import_react_dom2 = require("react-dom");
 
 // src/client/AccountPanel.tsx
 var import_react = require("react");
@@ -262,10 +263,8 @@ function poolStateBadge(acc) {
   return { cls: "dsm-codearts-badge dsm-codearts-badge-red", text: "\u6C60:\u5DF2\u6392\u9664", title: acc.poolReason || acc.poolLastError || void 0 };
 }
 function AccountPanel(props) {
-  const { snapshot, apiFetch: apiFetch2, onUpdate } = props;
+  const { snapshot, apiFetch: apiFetch2, onUpdate, onNotify } = props;
   const [busy, setBusy] = (0, import_react.useState)();
-  const [err, setErr] = (0, import_react.useState)();
-  const [notice, setNotice] = (0, import_react.useState)();
   const [openCreditsId, setOpenCreditsId] = (0, import_react.useState)(null);
   const [showAllQueue, setShowAllQueue] = (0, import_react.useState)(false);
   const [popoverPos, setPopoverPos] = (0, import_react.useState)(null);
@@ -284,13 +283,11 @@ function AccountPanel(props) {
   const [userName, setUserName] = (0, import_react.useState)("");
   const runAction = async (tag, fn) => {
     setBusy(tag);
-    setErr(void 0);
-    setNotice(void 0);
     try {
       const msg = await fn();
-      if (msg) setNotice(msg);
+      if (msg) onNotify?.("ok", msg);
     } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e));
+      onNotify?.("error", e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(void 0);
     }
@@ -430,8 +427,6 @@ function AccountPanel(props) {
     );
   };
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-panel-stack", children: [
-    err ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsm-codearts-error", role: "alert", children: err }) : null,
-    notice ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsm-codearts-ok-banner", children: notice }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "dsm-codearts-section", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-section-head", children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsm-codearts-acc-summary", children: [
@@ -1368,7 +1363,7 @@ function AccountPanel(props) {
 var import_react2 = require("react");
 var import_jsx_runtime2 = require("react/jsx-runtime");
 function CapabilitiesPanel(props) {
-  const { snapshot, apiFetch: apiFetch2, onUpdate, onSidebarPanelChanged } = props;
+  const { snapshot, apiFetch: apiFetch2, onUpdate, onSidebarPanelChanged, onNotify } = props;
   const caps = snapshot.capabilities;
   const [showComposerCredits, setShowComposerCredits] = (0, import_react2.useState)(caps.showComposerCredits);
   const [composerDockPosition, setComposerDockPosition] = (0, import_react2.useState)(caps.composerDockPosition);
@@ -1388,8 +1383,6 @@ function CapabilitiesPanel(props) {
   const [credentialRefreshCapability, setCredentialRefreshCapability] = (0, import_react2.useState)(caps.credentialRefreshCapability);
   const [busy, setBusy] = (0, import_react2.useState)(false);
   const [sidebarBusy, setSidebarBusy] = (0, import_react2.useState)(false);
-  const [err, setErr] = (0, import_react2.useState)();
-  const [notice, setNotice] = (0, import_react2.useState)();
   (0, import_react2.useEffect)(() => {
     setShowComposerCredits(caps.showComposerCredits);
     setComposerDockPosition(caps.composerDockPosition);
@@ -1411,8 +1404,6 @@ function CapabilitiesPanel(props) {
   const toggleSidebar = async (enabled) => {
     const prev = sidebarEnabled;
     setSidebarBusy(true);
-    setErr(void 0);
-    setNotice(void 0);
     setSidebarEnabled(enabled);
     try {
       const snap = await apiFetch2("/capabilities/save", {
@@ -1421,18 +1412,16 @@ function CapabilitiesPanel(props) {
       });
       onUpdate(snap);
       onSidebarPanelChanged?.(snap.capabilities.sidebarPanelEnabled);
-      setNotice(snap.capabilities.sidebarPanelEnabled ? "\u5DF2\u542F\u7528\u5DE6\u4FA7\u8FB9\u680F\u72EC\u7ACB\u5165\u53E3" : "\u5DF2\u5173\u95ED\u5DE6\u4FA7\u8FB9\u680F\u72EC\u7ACB\u5165\u53E3");
+      onNotify?.("ok", snap.capabilities.sidebarPanelEnabled ? "\u5DF2\u542F\u7528\u5DE6\u4FA7\u8FB9\u680F\u72EC\u7ACB\u5165\u53E3" : "\u5DF2\u5173\u95ED\u5DE6\u4FA7\u8FB9\u680F\u72EC\u7ACB\u5165\u53E3");
     } catch (e) {
       setSidebarEnabled(prev);
-      setErr(e instanceof Error ? e.message : String(e));
+      onNotify?.("error", e instanceof Error ? e.message : String(e));
     } finally {
       setSidebarBusy(false);
     }
   };
   const saveAll = async () => {
     setBusy(true);
-    setErr(void 0);
-    setNotice(void 0);
     try {
       const snap = await apiFetch2("/capabilities/save", {
         method: "POST",
@@ -1455,16 +1444,14 @@ function CapabilitiesPanel(props) {
         })
       });
       onUpdate(snap);
-      setNotice("\u754C\u9762\u4E0E\u80FD\u529B\u914D\u7F6E\u5DF2\u4FDD\u5B58");
+      onNotify?.("ok", "\u754C\u9762\u4E0E\u80FD\u529B\u914D\u7F6E\u5DF2\u4FDD\u5B58");
     } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e));
+      onNotify?.("error", e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
     }
   };
   return /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dsm-codearts-panel-stack", children: [
-    err ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("p", { className: "dsm-codearts-error", role: "alert", children: err }) : null,
-    notice ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("p", { className: "dsm-codearts-ok-banner", children: notice }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dsm-codearts-pref-group", children: [
       /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("h4", { className: "dsm-codearts-section-title", children: "\u754C\u9762\u663E\u793A\u4E0E\u79EF\u5206\u80F6\u56CA" }),
       /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dsm-codearts-prefs", children: [
@@ -1865,10 +1852,8 @@ function moveModelId(ids, sourceId, targetId, pos) {
   return clean;
 }
 function ModelsPanel(props) {
-  const { snapshot, apiFetch: apiFetch2, onUpdate } = props;
+  const { snapshot, apiFetch: apiFetch2, onUpdate, onNotify } = props;
   const [busy, setBusy] = (0, import_react3.useState)();
-  const [err, setErr] = (0, import_react3.useState)();
-  const [notice, setNotice] = (0, import_react3.useState)();
   const defaultImgIds = snapshot.imageSelectionExplicit ? snapshot.capabilities.imageModelIds : snapshot.models.filter((m) => m.vision).map((m) => m.id);
   const serverOrderIds = snapshot.models.map((m) => m.id);
   const [orderedIds, setOrderedIds] = (0, import_react3.useState)(serverOrderIds);
@@ -1904,13 +1889,11 @@ function ModelsPanel(props) {
   const dirty = !sameArr(visibleIds, snapshot.visibleModelIds) || !sameArr(imageIds, defaultImgIds) || !sameDict(defaultEfforts, normalizedServerEfforts) || !sameDict(contextOverrides, snapshot.capabilities.contextOverrides) || !sameOrder(orderedIds, serverOrderIds);
   const runAction = async (tag, fn) => {
     setBusy(tag);
-    setErr(void 0);
-    setNotice(void 0);
     try {
       const msg = await fn();
-      if (msg) setNotice(msg);
+      if (msg) onNotify?.("ok", msg);
     } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e));
+      onNotify?.("error", e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(void 0);
     }
@@ -1938,8 +1921,6 @@ function ModelsPanel(props) {
     setDropTarget(null);
   };
   return /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("section", { className: "dsm-codearts-models", "aria-label": "\u6A21\u578B", children: [
-    err ? /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("p", { className: "dsm-codearts-error", role: "alert", children: err }) : null,
-    notice ? /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("p", { className: "dsm-codearts-ok-banner", children: notice }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "dsm-codearts-models-head", children: [
       /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "dsm-codearts-models-title-wrap", children: [
         /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("h4", { className: "dsm-codearts-models-title", children: [
@@ -2168,6 +2149,9 @@ function ModelsPanel(props) {
                             body: JSON.stringify({ modelId: model.id, speedtest: false })
                           });
                           onUpdate(res.snapshot);
+                          const p = res.snapshot?.probes?.[model.id];
+                          if (p && !p.ok) throw new Error((model.name || model.id) + " \u6D4B\u8BD5\u5931\u8D25\uFF1A" + (p.error || "\u672A\u77E5\u9519\u8BEF"));
+                          return (model.name || model.id) + (p ? " \u6D4B\u8BD5\u901A\u8FC7\uFF08" + p.latencyMs + " ms\uFF09" : " \u6D4B\u8BD5\u5B8C\u6210");
                         }),
                         children: "\u6D4B\u8BD5"
                       }
@@ -2184,6 +2168,9 @@ function ModelsPanel(props) {
                             body: JSON.stringify({ modelId: model.id, speedtest: true })
                           });
                           onUpdate(res.snapshot);
+                          const p = res.snapshot?.probes?.[model.id];
+                          if (p && !p.ok) throw new Error((model.name || model.id) + " \u6D4B\u901F\u5931\u8D25\uFF1A" + (p.error || "\u672A\u77E5\u9519\u8BEF"));
+                          return (model.name || model.id) + (p ? " \u6D4B\u901F\u5B8C\u6210\uFF08" + p.latencyMs + " ms\uFF09" : " \u6D4B\u901F\u5B8C\u6210");
                         }),
                         children: "\u6D4B\u901F"
                       }
@@ -2466,7 +2453,18 @@ var CODEARTS_CARD_CSS = [
   ".dsm-codearts-pop-batches{margin-top:8px;padding-top:8px;border-top:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.2));display:flex;flex-direction:column;gap:4px}",
   ".dsm-codearts-pop-batch-row{display:flex;align-items:baseline;justify-content:space-between;gap:8px;font-size:11px;color:var(--dsw-alias-label-tertiary,#999);font-variant-numeric:tabular-nums}",
   ".dsm-codearts-composer-exp{margin-bottom:6px;padding:4px 7px;border-radius:6px;background:rgba(245,158,11,.12);border:1px solid rgba(245,158,11,.3);font-size:11px;line-height:16px;color:var(--dsw-alias-state-warn-primary,#f59e0b)}",
-  ".dsm-codearts-composer-sub{display:block;font-size:10px;line-height:14px;color:var(--dsw-alias-label-tertiary,#888);font-variant-numeric:tabular-nums}"
+  ".dsm-codearts-composer-sub{display:block;font-size:10px;line-height:14px;color:var(--dsw-alias-label-tertiary,#888);font-variant-numeric:tabular-nums}",
+  ".dsm-codearts-toast-host{position:fixed;top:16px;right:20px;z-index:2147483000;pointer-events:none;display:flex;flex-direction:column;gap:8px;max-width:min(380px,calc(100vw - 32px))}",
+  ".dsm-codearts-toast{pointer-events:auto;display:flex;align-items:flex-start;gap:10px;padding:10px 12px;border-radius:10px;border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.28));background:var(--dsw-alias-bg-layer-1,#1e2025);color:var(--dsw-alias-label-primary,#f3f4f6);box-shadow:0 10px 28px rgba(0,0,0,.32);font-size:12px;line-height:18px;animation:dsm-codearts-toast-in .16s ease-out}",
+  ".dsm-codearts-toast-ok{border-color:rgba(34,160,107,.55);background:linear-gradient(180deg,rgba(34,160,107,.16),rgba(34,160,107,.08)),var(--dsw-alias-bg-layer-1,#1e2025)}",
+  ".dsm-codearts-toast-error{border-color:rgba(239,68,68,.55);background:linear-gradient(180deg,rgba(239,68,68,.18),rgba(239,68,68,.09)),var(--dsw-alias-bg-layer-1,#1e2025)}",
+  ".dsm-codearts-toast-icon{flex:none;display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;margin-top:1px;border-radius:999px;font-size:11px;font-weight:700}",
+  ".dsm-codearts-toast-ok .dsm-codearts-toast-icon{background:rgba(34,160,107,.2);color:var(--dsw-alias-state-success-primary,#22a06b)}",
+  ".dsm-codearts-toast-error .dsm-codearts-toast-icon{background:rgba(239,68,68,.2);color:var(--dsw-alias-state-error-primary,#ef4444)}",
+  ".dsm-codearts-toast-text{flex:1;min-width:0;word-break:break-word}",
+  ".dsm-codearts-toast-close{flex:none;appearance:none;border:0;background:transparent;color:var(--dsw-alias-label-tertiary,#9ca3af);cursor:pointer;padding:0 2px;font-size:15px;line-height:18px}",
+  ".dsm-codearts-toast-close:hover{color:var(--dsw-alias-label-primary,#f3f4f6)}",
+  "@keyframes dsm-codearts-toast-in{from{opacity:0;transform:translateY(-6px)}to{opacity:1;transform:translateY(0)}}"
 ].join("\n");
 
 // src/client/CodeArtsCard.tsx
@@ -2574,9 +2572,12 @@ function CodeArtsCard(props) {
   const [snapshot, setSnapshot] = (0, import_react4.useState)(() => readCachedSnapshot());
   const [loadErr, setLoadErr] = (0, import_react4.useState)();
   const [toggling, setToggling] = (0, import_react4.useState)(false);
+  const [toast, setToast] = (0, import_react4.useState)(null);
   const mounted = (0, import_react4.useRef)(true);
   const painted = (0, import_react4.useRef)(snapshot !== void 0);
   const snapshotRef = (0, import_react4.useRef)(snapshot);
+  const toastTimerRef = (0, import_react4.useRef)(null);
+  const toastSeqRef = (0, import_react4.useRef)(0);
   (0, import_react4.useEffect)(() => {
     mounted.current = true;
     if (typeof document !== "undefined") {
@@ -2592,7 +2593,34 @@ function CodeArtsCard(props) {
     }
     return () => {
       mounted.current = false;
+      if (toastTimerRef.current !== null && typeof window !== "undefined") {
+        window.clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
     };
+  }, []);
+  const dismissToast = (0, import_react4.useCallback)(() => {
+    if (toastTimerRef.current !== null && typeof window !== "undefined") {
+      window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    setToast(null);
+  }, []);
+  const notify = (0, import_react4.useCallback)((kind, text) => {
+    if (!mounted.current || !text) return;
+    if (toastTimerRef.current !== null && typeof window !== "undefined") {
+      window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    const id = ++toastSeqRef.current;
+    setToast({ id, kind, text });
+    const ms = kind === "error" ? 5500 : 3e3;
+    if (typeof window !== "undefined") {
+      toastTimerRef.current = window.setTimeout(() => {
+        toastTimerRef.current = null;
+        if (mounted.current) setToast((prev) => prev?.id === id ? null : prev);
+      }, ms);
+    }
   }, []);
   const syncSnapshot = (0, import_react4.useCallback)((snap) => {
     if (!mounted.current) return;
@@ -2611,7 +2639,11 @@ function CodeArtsCard(props) {
       setLoadErr(void 0);
       syncSnapshot(fast);
     } catch (e) {
-      if (mounted.current && !painted.current) setLoadErr(e instanceof Error ? e.message : String(e));
+      const msg = e instanceof Error ? e.message : String(e);
+      if (mounted.current) {
+        if (!painted.current) setLoadErr(msg);
+        else notify("error", msg);
+      }
       return;
     }
     try {
@@ -2620,7 +2652,7 @@ function CodeArtsCard(props) {
       syncSnapshot(data);
     } catch {
     }
-  }, [syncSnapshot]);
+  }, [syncSnapshot, notify]);
   (0, import_react4.useEffect)(() => {
     void loadSnapshot();
   }, [loadSnapshot]);
@@ -2629,21 +2661,21 @@ function CodeArtsCard(props) {
   const iconMono = snapshot?.capabilities.iconStyle === "mono";
   const onToggleEnabled = async (next) => {
     setToggling(true);
-    setLoadErr(void 0);
     try {
       const snap = await apiFetch("/toggle", {
         method: "POST",
         body: JSON.stringify({ enabled: next })
       });
       syncSnapshot(snap);
+      notify("ok", next ? "CodeArts \u4F9B\u5E94\u5546\u5DF2\u542F\u7528" : "CodeArts \u4F9B\u5E94\u5546\u5DF2\u505C\u7528");
     } catch (e) {
-      if (mounted.current) setLoadErr(e instanceof Error ? e.message : String(e));
+      if (mounted.current) notify("error", e instanceof Error ? e.message : String(e));
     } finally {
       if (mounted.current) setToggling(false);
     }
   };
   const innerBody = /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "dsm-codearts-usage", children: [
-    loadErr ? /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("p", { className: "dsm-codearts-error", role: "alert", children: loadErr }) : null,
+    loadErr && !snapshot ? /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("p", { className: "dsm-codearts-error", role: "alert", children: loadErr }) : null,
     snapshot ? /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "dsm-codearts-status-bar", children: [
       /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "dsm-codearts-status-left", children: [
         /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("span", { className: "dsm-codearts-dot", style: { background: dotColor(snapshot.status, enabled) } }),
@@ -2745,7 +2777,7 @@ function CodeArtsCard(props) {
           id: "dsm-codearts-panel-account",
           "aria-labelledby": "dsm-codearts-tab-account",
           hidden: panel !== "account",
-          children: /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(AccountPanel, { snapshot, apiFetch, onUpdate: syncSnapshot })
+          children: /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(AccountPanel, { snapshot, apiFetch, onUpdate: syncSnapshot, onNotify: notify })
         }
       ),
       /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(
@@ -2756,7 +2788,7 @@ function CodeArtsCard(props) {
           id: "dsm-codearts-panel-models",
           "aria-labelledby": "dsm-codearts-tab-models",
           hidden: panel !== "models",
-          children: /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(ModelsPanel, { snapshot, apiFetch, onUpdate: syncSnapshot })
+          children: /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(ModelsPanel, { snapshot, apiFetch, onUpdate: syncSnapshot, onNotify: notify })
         }
       ),
       /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(
@@ -2773,7 +2805,8 @@ function CodeArtsCard(props) {
               snapshot,
               apiFetch,
               onUpdate: syncSnapshot,
-              onSidebarPanelChanged: props.onSidebarPanelChanged
+              onSidebarPanelChanged: props.onSidebarPanelChanged,
+              onNotify: notify
             }
           )
         }
@@ -2800,15 +2833,41 @@ function CodeArtsCard(props) {
     /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("span", { className: "dsm-codearts-page-title", children: "\u63A5\u5165\u4F7F\u7528 CodeArts \u79EF\u5206\u4E0E\u6A21\u578B\uFF08dsh-connect-codearts\uFF09" }),
     /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("span", { className: "dsm-codearts-page-desc", children: "\u5728 DSH \u4E2D\u4F7F\u7528\u534E\u4E3A\u4E91 CodeArts \u6A21\u578B\uFF1A\u652F\u6301\u672C\u673A\u5BA2\u6237\u7AEF\u51ED\u636E\u4E00\u952E\u5BFC\u5165\u4E0E AK/SK \u624B\u52A8\u914D\u7F6E\u3001\u591A\u8D26\u53F7\u5207\u6362\u4E0E\u5BBF\u4E3B\u7EED\u671F\u59D4\u6258\u3001\u4E09\u6E90\u6A21\u578B\u76EE\u5F55\u540C\u6B65\u4E0E\u9010\u6A21\u578B\u6D4B\u8BD5/\u63A8\u7406\u5F3A\u5EA6/\u4E0A\u4E0B\u6587\u9884\u7B97\u3001\u6BCF\u65E5\u798F\u5229\u9886\u53D6\u4E0E 7 \u5929\u5230\u671F\u79EF\u5206\u5012\u8BA1\u65F6\uFF0C\u4EE5\u53CA\u8F93\u5165\u6846\u80F6\u56CA\u79EF\u5206\u8BFB\u6570\u3002" })
   ] });
+  const toastNode = toast && typeof document !== "undefined" ? (0, import_react_dom2.createPortal)(
+    /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("div", { className: "dsm-codearts-toast-host", "aria-live": "polite", children: /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)(
+      "div",
+      {
+        className: `dsm-codearts-toast ${toast.kind === "error" ? "dsm-codearts-toast-error" : "dsm-codearts-toast-ok"}`,
+        role: toast.kind === "error" ? "alert" : "status",
+        children: [
+          /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("span", { className: "dsm-codearts-toast-icon", "aria-hidden": "true", children: toast.kind === "error" ? "!" : "\u2713" }),
+          /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("span", { className: "dsm-codearts-toast-text", children: toast.text }),
+          /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(
+            "button",
+            {
+              type: "button",
+              className: "dsm-codearts-toast-close",
+              "aria-label": "\u5173\u95ED\u63D0\u793A",
+              onClick: dismissToast,
+              children: "\xD7"
+            }
+          )
+        ]
+      },
+      toast.id
+    ) }),
+    document.body
+  ) : null;
   return /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: props.surface === "settings" ? "dsm-codearts-page dsm-codearts-settings" : "dsm-codearts-page", children: [
     pageHead,
-    /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("div", { className: "dsm-codearts-page-body", children: innerBody })
+    /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("div", { className: "dsm-codearts-page-body", children: innerBody }),
+    toastNode
   ] });
 }
 
 // src/client/ComposerCredits.tsx
 var import_react5 = require("react");
-var import_react_dom2 = require("react-dom");
+var import_react_dom3 = require("react-dom");
 var import_jsx_runtime7 = require("react/jsx-runtime");
 function unwrapVolatile(value) {
   if (value !== null && typeof value === "object") {
@@ -2981,7 +3040,7 @@ function ComposerCredits(props) {
         ]
       }
     ),
-    open && (0, import_react_dom2.createPortal)(
+    open && (0, import_react_dom3.createPortal)(
       /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)(
         "div",
         {

@@ -708,6 +708,20 @@ for (const label of ['总积分', '积分', '套餐积分', '基础包积分', '
   }
   assert.ok(compUi.includes('最先到期'), 'missing ComposerCredits expiry UI');
   assert.ok(capUi.includes('poolPrioritizeExpiring'), 'missing CapabilitiesPanel poolPrioritizeExpiring');
+
+  // Floating top-right Toast wiring (no inline flow-shifting feedback banners in panels)
+  const cardUi = readFileSync(resolve(base, 'src/client/CodeArtsCard.tsx'), 'utf8');
+  const modUi = readFileSync(resolve(base, 'src/client/ModelsPanel.tsx'), 'utf8');
+  const stylesSrc = readFileSync(resolve(base, 'src/client/styles.ts'), 'utf8');
+  assert.ok(cardUi.includes('createPortal'), 'CodeArtsCard should portal floating toast to document.body');
+  assert.ok(cardUi.includes('dsm-codearts-toast-host'), 'CodeArtsCard should render floating toast host');
+  assert.ok(cardUi.includes('onNotify={notify}'), 'CodeArtsCard should pass onNotify to sub-panels');
+  assert.ok(stylesSrc.includes('dsm-codearts-toast-host{position:fixed;top:16px;right:20px'), 'styles.ts should define fixed top-right toast host');
+  for (const [name, src] of [['AccountPanel', accUi], ['ModelsPanel', modUi], ['CapabilitiesPanel', capUi]]) {
+    assert.ok(!src.includes('dsm-codearts-ok-banner'), name + ' must not render inline ok banner');
+    assert.ok(!src.includes('dsm-codearts-error'), name + ' must not render inline error banner');
+    assert.ok(src.includes('onNotify'), name + ' should emit feedback through onNotify');
+  }
 }
 
 console.log('dsh-connect-codearts static and behavioral checks passed');

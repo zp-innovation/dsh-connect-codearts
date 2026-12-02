@@ -207,11 +207,10 @@ export function AccountPanel(props: {
   snapshot: CodeArtsSnapshot;
   apiFetch: <T = any>(path: string, init?: RequestInit) => Promise<T>;
   onUpdate: (snap: CodeArtsSnapshot) => void;
+  onNotify?: (kind: 'ok' | 'error', text: string) => void;
 }) {
-  const { snapshot, apiFetch, onUpdate } = props;
+  const { snapshot, apiFetch, onUpdate, onNotify } = props;
   const [busy, setBusy] = useState<string | undefined>();
-  const [err, setErr] = useState<string | undefined>();
-  const [notice, setNotice] = useState<string | undefined>();
 
   const [openCreditsId, setOpenCreditsId] = useState<string | null>(null);
   const [showAllQueue, setShowAllQueue] = useState(false);
@@ -233,13 +232,11 @@ export function AccountPanel(props: {
 
   const runAction = async (tag: string, fn: () => Promise<string | void>) => {
     setBusy(tag);
-    setErr(undefined);
-    setNotice(undefined);
     try {
       const msg = await fn();
-      if (msg) setNotice(msg);
+      if (msg) onNotify?.('ok', msg);
     } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e));
+      onNotify?.('error', e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(undefined);
     }
@@ -404,9 +401,6 @@ export function AccountPanel(props: {
 
   return (
     <div className="dsm-codearts-panel-stack">
-      {err ? <p className="dsm-codearts-error" role="alert">{err}</p> : null}
-      {notice ? <p className="dsm-codearts-ok-banner">{notice}</p> : null}
-
       <section className="dsm-codearts-section">
         <div className="dsm-codearts-section-head">
           <div className="dsm-codearts-acc-summary">
